@@ -1333,7 +1333,7 @@ func (s *server) handleGeminiCountTokens(w http.ResponseWriter, r *http.Request,
 	request = s.prepareSearch(request)
 	count, err := s.service.CountTokens(r.Context(), aistudio.TokenCountRequest{
 		Model: request.Model, System: request.System, Contents: request.Contents, Tools: request.Tools,
-		MediaResolution: request.Config.MediaResolution,
+		MediaResolution: request.Config.MediaResolution, SearchAlias: request.SearchAlias,
 	})
 	if err != nil {
 		if shouldWriteRequestError(r, err) {

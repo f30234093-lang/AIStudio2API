@@ -20,12 +20,13 @@ func ResolveSearchModelAlias(model string) (baseModel string, enableSearch bool)
 	return baseModel + suffix, true
 }
 
-// ResolveSearchGenerateRequest 将搜索型号解析为基础型号并合入 Google 搜索
+// ResolveSearchGenerateRequest 将搜索型号解析为基础型号、标记 SearchAlias 并合入 Google 搜索
 func ResolveSearchGenerateRequest(request GenerateRequest, aliases, search bool) GenerateRequest {
 	if aliases {
 		baseModel, enableSearch := ResolveSearchModelAlias(request.Model)
 		if enableSearch {
 			request.Model = baseModel
+			request.SearchAlias = true
 			search = true
 		}
 	}

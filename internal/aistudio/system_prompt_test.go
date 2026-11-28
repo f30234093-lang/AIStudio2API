@@ -1,0 +1,210 @@
+package aistudio
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// userTurn 返回只有一段文本的 user 轮
+func userTurn(text string) []Content {
+	return []Content{{Role: RoleUser, Parts: []Part{{Text: text}}}}
+}
+
+// TestSystemPromptModes 核对三种合并方式：前置与后置时配置的文字单独成段并与客户端系统提示隔一个空行，替换时只留配置的文字，替换为空文字时没有系统指令
+func TestSystemPromptModes(t *testing.T) {
+	client := []string{"Answer in English.", " Keep it short."}
+	for _, test := range []struct {
+		name   string
+		prompt SystemPrompt
+		want   []string
+	}{
+		{"prepend", SystemPrompt{Mode: SystemPromptPrepend, Text: "项目规则：使用 Go。"}, []string{"项目规则：使用 Go。\n\n", "Answer in English.", " Keep it short."}},
+		{"append", SystemPrompt{Mode: SystemPromptAppend, Text: "项目规则：使用 Go。"}, []string{"Answer in English.", " Keep it short.", "\n\n项目规则：使用 Go。"}},
+		{"replace", SystemPrompt{Mode: SystemPromptReplace, Text: "项目规则：使用 Go。"}, []string{"项目规则：使用 Go。"}},
+		{"replace with empty text", SystemPrompt{Mode: SystemPromptReplace}, nil},
+		{"prepend with empty text", SystemPrompt{Mode: SystemPromptPrepend}, client},
+		{"zero value", SystemPrompt{}, client},
+	} {
+		system, _ := normalizeTurns(slices.Clone(client), userTurn("hi"), false, "", test.prompt)
+		if !slices.Equal(system, test.want) {
+			t.Errorf("%s: system = %q, want %q", test.name, system, test.want)
+		}
+	}
+}
+
+// TestSystemPromptWithoutClientSystem 核对客户端没有系统提示时三种方式都以配置的文字作为系统指令，没有对话内容时与客户端系统提示一样作为 user 轮
+func TestSystemPromptWithoutClientSystem(t *testing.T) {
+	for _, mode := range []SystemPromptMode{SystemPromptPrepend, SystemPromptAppend, SystemPromptReplace} {
+		prompt := SystemPrompt{Mode: mode, Text: "你是代码审查员。"}
+		system, contents := normalizeTurns(nil, userTurn("hi"), false, "", prompt)
+		if !slices.Equal(system, []string{"你是代码审查员。"}) || len(contents) != 1 {
+			t.Errorf("%s: system = %q, contents = %#v", mode, system, contents)
+		}
+		system, contents = normalizeTurns(nil, nil, false, "", prompt)
+		if system != nil || len(contents) != 1 || contents[0].Parts[0].Text != "你是代码审查员。" {
+			t.Errorf("%s without contents: system = %q, contents = %#v", mode, system, contents)
+		}
+	}
+}
+
+// TestSystemPromptAfterClientSystem 核对配置的文字在 clientSystem 删句之后并入：配置文字中的身份句与客户端特征句原样保留，客户端系统提示中的同一句照常删去
+func TestSystemPromptAfterClientSystem(t *testing.T) {
+	configured := "You are a helpful coding assistant built by Example Labs. You are Claude Code, a tool for tests."
+	client := []string{"You are a helpful coding assistant built by Example Labs. Prefer tabs."}
+	for _, mode := range []SystemPromptMode{SystemPromptPrepend, SystemPromptAppend} {
+		system, _ := normalizeTurns(slices.Clone(client), userTurn("hi"), false, "", SystemPrompt{Mode: mode, Text: configured})
+		text := SystemText(system)
+		if strings.Count(text, "built by Example Labs") != 1 || !strings.Contains(text, configured) || !strings.Contains(text, "Prefer tabs.") {
+			t.Errorf("%s: system = %q", mode, text)
+		}
+	}
+	system, _ := normalizeTurns(slices.Clone(client), userTurn("hi"), false, "", SystemPrompt{Mode: SystemPromptReplace, Text: configured})
+	if !slices.Equal(system, []string{configured}) {
+		t.Errorf("replace: system = %q", system)
+	}
+	if got := clientSystem([]string{configured}); len(got) != 0 {
+		t.Fatalf("clientSystem 应删去配置文字中的这两句，测试前提不成立: %q", got)
+	}
+}
+
+// TestSystemPromptLookup 核对查找顺序：精确 ID 先查变体型号再查基础模型，都没有时取除 * 外字符最多的通配项，一样多时取键按字典序在前的项
+func TestSystemPromptLookup(t *testing.T) {
+	prompts := NewSystemPrompts(map[string]SystemPrompt{
+		"gemini-4-pro":         {Text: "pro"},
+		"gemini-4-pro-search":  {Text: "pro search"},
+		"gemini-4-*":           {Text: "gemini 4"},
+		"gemini-4-*-search":    {Text: "gemini 4 search"},
+		"gemini-4-flash-build": {Text: "flash build"},
+		"models/gemini-3-pro ": {Text: "gemini 3 pro"},
+		"*":                    {Text: "all"},
+		"tie-a*c":              {Text: "a*c"},
+		"tie-ab*":              {Text: "ab*"},
+	})
+	for _, test := range []struct {
+		model  string
+		search bool
+		want   string
+	}{
+		{"gemini-4-pro", false, "pro"},
+		{"models/gemini-4-pro", false, "pro"},
+		{"gemini-4-pro", true, "pro search"},
+		{"gemini-4-flash", false, "gemini 4"},
+		{"gemini-4-flash", true, "gemini 4 search"},
+		{"gemini-4-flash-build", false, "flash build"},
+		{"gemini-4-pro-build", false, "pro"},
+		{"gemini-4-ultra-build", false, "gemini 4"},
+		{"gemini-3-pro", false, "gemini 3 pro"},
+		{"gemini-3-pro", true, "gemini 3 pro"},
+		{"gemini-3-pro-build", false, "gemini 3 pro"},
+		{"gemini-3-flash", true, "all"},
+		{"tie-abc", false, "a*c"},
+	} {
+		prompt, ok := prompts.Lookup(test.model, test.search)
+		if !ok || prompt.Text != test.want {
+			t.Errorf("Lookup(%q, %v) = %q, %v, want %q", test.model, test.search, prompt.Text, ok, test.want)
+		}
+	}
+	if _, ok := NewSystemPrompts(map[string]SystemPrompt{"gemini-4-pro": {Text: "pro"}}).Lookup("gemini-4-flash", true); ok {
+		t.Error("没有匹配项时 Lookup 应返回 false")
+	}
+	if _, ok := (SystemPrompts{}).Lookup("gemini-4-pro", false); ok {
+		t.Error("零值 SystemPrompts 应没有配置")
+	}
+}
+
+// TestSystemPromptEmptyExactShadowsWildcard 核对文字为空的精确项也参与匹配，让该模型不套用通配项
+func TestSystemPromptEmptyExactShadowsWildcard(t *testing.T) {
+	prompts := NewSystemPrompts(map[string]SystemPrompt{"*": {Text: "all"}, "gemini-4-pro": {Mode: SystemPromptPrepend}})
+	prompt, ok := prompts.Lookup("gemini-4-pro", false)
+	if !ok || prompt.Text != "" {
+		t.Fatalf("Lookup = %+v, %v", prompt, ok)
+	}
+	system, _ := normalizeTurns([]string{"client"}, userTurn("hi"), false, "", prompt)
+	if !slices.Equal(system, []string{"client"}) {
+		t.Fatalf("system = %q", system)
+	}
+}
+
+// TestWildcardMatch 核对 * 匹配任意长度的字符，其余字符按原样比较
+func TestWildcardMatch(t *testing.T) {
+	for _, test := range []struct {
+		pattern, value string
+		want           bool
+	}{
+		{"*", "", true},
+		{"*", "gemini-4-pro", true},
+		{"gemini-*", "gemini-", true},
+		{"gemini-*", "gemma-3", false},
+		{"*-search", "gemini-4-pro-search", true},
+		{"*-search", "gemini-4-pro", false},
+		{"gemini-*-pro*", "gemini-4-pro-build", true},
+		{"a*a", "a", false},
+		{"a*b*c", "abxc", true},
+		{"a*b*c", "acb", false},
+	} {
+		if got := wildcardMatch(test.pattern, test.value); got != test.want {
+			t.Errorf("wildcardMatch(%q, %q) = %v, want %v", test.pattern, test.value, got, test.want)
+		}
+	}
+}
+
+// TestCountTokensSystemMatchesGenerate 核对 CountTokens 与 Generate 对同一请求得到相同的系统指令，包括搜索型号、-build 型号与三种合并方式
+func TestCountTokensSystemMatchesGenerate(t *testing.T) {
+	opts := RequestOptions{
+		ContinuationRewrite: true,
+		ContinuationPrompt:  "Continue.",
+		SystemPrompts: NewSystemPrompts(map[string]SystemPrompt{
+			"gemini-4-pro":        {Mode: SystemPromptPrepend, Text: "pro rules"},
+			"gemini-4-pro-search": {Mode: SystemPromptAppend, Text: "search rules"},
+			"gemini-4-*":          {Mode: SystemPromptReplace, Text: "family rules"},
+		}),
+	}
+	service := &PooledService{}
+	for _, test := range []struct {
+		model  string
+		search bool
+		want   string
+	}{
+		{"gemini-4-pro", false, "pro rules\n\nBe concise."},
+		{"gemini-4-pro", true, "Be concise.\n\nsearch rules"},
+		{"gemini-4-pro-build", false, "pro rules\n\nBe concise."},
+		{"gemini-4-flash", false, "family rules"},
+		{"gemini-3-pro", false, "Be concise."},
+	} {
+		system := []string{"You are a coding agent running in the Codex CLI. Be concise."}
+		generated, _ := service.generateTurnsWith(GenerateRequest{Model: test.model, System: slices.Clone(system), Contents: userTurn("hi"), SearchAlias: test.search}, opts)
+		counted := countTurns(TokenCountRequest{Model: test.model, System: slices.Clone(system), Contents: userTurn("hi"), SearchAlias: test.search}, test.model, opts)
+		if !slices.Equal(generated, counted.System) {
+			t.Errorf("%s search=%v: generate = %q, count = %q", test.model, test.search, generated, counted.System)
+		}
+		if got := SystemText(counted.System); got != test.want {
+			t.Errorf("%s search=%v: system = %q, want %q", test.model, test.search, got, test.want)
+		}
+	}
+}
+
+// TestResolveSearchGenerateRequestMarksAlias 核对解析搜索型号时保留思考后缀并标记 SearchAlias，普通型号不标记
+func TestResolveSearchGenerateRequestMarksAlias(t *testing.T) {
+	request := ResolveSearchGenerateRequest(GenerateRequest{Model: "gemini-4-pro-search(high)"}, true, false)
+	if request.Model != "gemini-4-pro(high)" || !request.SearchAlias || request.Tools.GoogleSearch == nil {
+		t.Fatalf("request = %+v", request)
+	}
+	if request := ResolveSearchGenerateRequest(GenerateRequest{Model: "gemini-4-pro"}, true, true); request.SearchAlias {
+		t.Fatalf("GOOGLE_SEARCH 开启时普通型号不应标记 SearchAlias: %+v", request)
+	}
+}
+
+// TestSystemPromptReachesAssistantInstructions 核对 -build 型号套用基础模型的配置，配置的文字作为系统提示写进写代码助手的自定义指令，接在服务的工作区工具禁止说明之后，替换时不含客户端系统提示
+func TestSystemPromptReachesAssistantInstructions(t *testing.T) {
+	opts := RequestOptions{SystemPrompts: NewSystemPrompts(map[string]SystemPrompt{"gemini-4-pro": {Mode: SystemPromptReplace, Text: "你是 Go 代码审查员。"}})}
+	system, contents := (&PooledService{}).generateTurnsWith(GenerateRequest{Model: "gemini-4-pro-build", System: []string{"client rules"}, Contents: userTurn("hi")}, opts)
+	request, _, err := assistantToolPrompt(GenerateRequest{Model: "gemini-4-pro-build", System: system, Contents: contents}, 0, 0, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instructions := SystemText(request.System)
+	if !strings.HasPrefix(instructions, "The tools listed earlier in your instructions") || !strings.HasSuffix(instructions, "\n\n你是 Go 代码审查员。") || strings.Contains(instructions, "client rules") {
+		t.Fatalf("instructions = %q", instructions)
+	}
+}

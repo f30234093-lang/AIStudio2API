@@ -88,6 +88,7 @@
 - **决策模型**: `gemini-decision-1` 经 `/v1beta/decisions` 对同一份输入一次回答多个是非、单选与评分问题，返回校准后的概率与置信度；输入可以是文本、图片、音频、视频与 PDF，只计输入 token；这个模型在 AI Studio 官网中隐藏，官网选中后只显示示例应用，本服务可以直接使用
 - **YouTube 输入**: YouTube 视频 URL 作为外部视频附件读取；开启 `YOUTUBE_LINKS` 后，消息文本中的 YouTube 链接同样作为视频读取
 - **视频理解设置**: Gemini 与 Interactions 支持逐视频的起止时间、0–24 FPS 范围内的正数采样率和静态/Agentic 处理；Agentic 返回服务端处理步骤并支持历史续接
+- **按模型系统提示词**: 在模型详情中为模型配置系统提示词（模型角色、项目规则等），以前置、后置或替换方式并入发往该模型的每个请求，各协议的生成与计数一致生效，客户端项目里不用再各写一遍，见 [按模型系统提示词](#按模型系统提示词)
 - **智能模型切换**: 从 AI Studio 实时发现模型并按 `model` 字段路由；开启 `DISCOVER_HIDDEN_MODELS` 后，AI Studio 官网尚未公开的模型在确认账户能用后也会加入模型列表
 - **Google 工具**: 支持 Search、Image Search、URL Context、Code Execution 和 Maps
 - **Files 与 Transcribe**: 支持文件上传、查询、内容读取、删除和音频转录
@@ -688,6 +689,7 @@ cp .env.example .env
 | `MODEL_MAPPING` | 空 | 客户端模型名到目录模型的映射，每项写成 `别名:模型 ID`，逗号分隔多项 |
 | `MODEL_CHANNELS` | 空 | 限定模型只走一个通道，每项写成 `模型 ID:playground` 或 `模型 ID:build`；也可在“模型目录”的模型详情中选择，保存后立即生效 |
 | `MODEL_ACCOUNTS` | 空 | 模型可用的账户，每项写成 `模型 ID:账户\|账户`，未列出的模型可用全部账户；也可在“模型目录”的模型详情中勾选，保存后立即生效 |
+| `MODEL_SYSTEM_PROMPTS` | 空 | 按模型并入系统指令的系统提示词，JSON 对象，键为模型 ID 或含 `*` 的通配项，值写成 `{"mode": "prepend", "text": "…"}`；通常在“模型目录”的模型详情中编辑，保存后立即生效，格式与规则见 [按模型系统提示词](#按模型系统提示词) |
 | `BUILD_NATIVE_NONSTREAM` | `true` | 启用 Build 通道时非流式请求优先使用 Build 原生单次调用；不可用时回退流式并记录原因 |
 | `NONSTREAM_KEEPALIVE` | `true` | 非流式请求等待结果超过 10 秒时先返回 200 并定时写出换行保持连接 |
 | `FAKE_STREAM` | `false` | 流式请求先按非流式取得完整结果再按流式格式输出，中途失败时换号重发，等待期间照常发送心跳 |
@@ -844,6 +846,51 @@ API 试用页的 HTML 预览运行在 `PREVIEW_LISTEN_ADDR` 提供的独立来�
 
 账户邮箱同时作为目录名、管理页面标识和日志来源，统一使用小写形式。`.leases` 协调账户目录读写，用户缓存中的 runtime lease 保证同一邮箱在当前电脑上只有一个 WAA Worker。
 
+
+### 按模型系统提示词
+
+为某个模型配置一段系统提示词（模型角色、项目规则等），服务把它并入发往该模型的每个请求的系统指令，各客户端项目里不用再各写一遍。
+
+在“模型目录”中点开模型，在“系统提示词”中选择合并方式、填写文字后保存，立即生效，进行中的请求不受影响；文字为空时保存即删除该模型的配置。`-build` 型号的详情显示它当前沿用哪一项配置。通配项与 `-search` 型号自己的配置在“服务配置 → 模型与协议 → 模型系统提示词”中以 JSON 编辑。两处保存的都是 `.env` 中的 `MODEL_SYSTEM_PROMPTS`。
+
+| 合并方式 | `mode` | 效果 |
+| --- | --- | --- |
+| 前置（默认） | `prepend` | 配置的文字放在客户端系统提示之前，中间隔一个空行 |
+| 后置 | `append` | 配置的文字放在客户端系统提示之后，中间隔一个空行 |
+| 替换 | `replace` | 丢掉客户端系统提示，只用配置的文字；文字为空时请求不带系统提示 |
+
+- 客户端没有带系统提示时，三种方式都以配置的文字作为系统指令；请求只有系统指令、没有对话内容时，与客户端系统提示一样作为 user 轮发送
+- 服务先按 [系统提示改写规则](docs/protocol.md) 删去客户端系统提示中的客户端特征句与带归属声明的身份句，再并入配置的文字；配置的文字原样发送，其中的 “You are … built by …” 等句子不会被删
+- OpenAI Chat、Responses、Anthropic Messages、Gemini、Interactions 与 API 试用页的生成请求在同一处并入；`countTokens`、Anthropic `count_tokens` 与 Responses `input_tokens` 计数时并入同一条配置，计数与生成发送的系统指令一致
+- 续写改写（`CONTINUATION_PROMPT`）、回复工具等服务自己加的说明仍接在最后
+
+匹配用服务实际调用的模型 ID：解析完 `MODEL_MAPPING` 与思考后缀、目录别名换成目录中的模型 ID 之后。例如 `MODEL_MAPPING=claude-haiku-5-5:gemini-3.8-flash` 时，请求 `claude-haiku-5-5(low)` 查找 `gemini-3.8-flash` 的配置。键中的 `*` 匹配任意长度的字符，如 `gemini-4-*`、`*-build` 或 `*`。查找顺序：
+
+1. 精确 ID：`-search` 型号先查 `<模型>-search`，再查 `<模型>`；`-build` 型号先查 `<模型>-build`，再查 `<模型>`；其余型号查模型 ID 本身
+2. 没有精确项时查通配项：能匹配上一步任一 ID 的通配项中，除 `*` 外字符最多的优先，一样多时取键按字典序在前的
+
+所以变体有自己的配置时用自己的，没有时沿用基础模型的配置，精确项总是优先于通配项。文字为空的精确项同样参与匹配，可在 JSON 中写 `{"text": ""}` 让某个模型不套用通配项。
+
+`-build` 型号由 Build 写代码助手带着它自己的服务端系统提示词回复，这段提示词无法替换。配置的文字与客户端系统提示一样写进助手的自定义指令（`CodeAssistantOffline` field 9），排在服务的工作区工具禁止说明与函数调用说明之后，自定义指令超过 24000 字节时改写进说明文件；替换方式只替换客户端系统提示。配置修改后，同一段对话的下一轮按新的文字提交。
+
+Live 与 Robotics（`/v1/live`、`/v1/robotics/stream`）不并入配置：会话的 setup 帧在连接时发出一次，系统指令参与会话续接的 binding，会话中途修改配置会使续接失败；实时转录模型也不接受系统指令。Live 客户端需要时在 setup 的 `system_instruction` 中自带。
+
+`MODEL_SYSTEM_PROMPTS` 的格式：
+
+```json
+{
+  "gemini-4-*": {"text": "你是资深 Go 工程师。\n回答用简体中文，代码注释用中文。"},
+  "gemini-4-argon-search": {"mode": "append", "text": "引用搜索结果时给出链接。"},
+  "gemini-3.8-flash": {"mode": "replace", "text": "你是翻译助手，只输出译文。"}
+}
+```
+
+按这份配置，`gemini-4-argon` 与 `gemini-4-argon-build` 前置 Go 工程师的文字，`gemini-4-argon-search` 用自己的后置文字，`gemini-3.8-flash` 与 `gemini-3.8-flash-search` 只用翻译助手的文字，其余模型不改动。
+
+- `mode` 省略时为 `prepend`，不区分大小写；`text` 去掉首尾空白；键去掉 `models/` 前缀，去掉后为空或重复时报错
+- 整个取值不超过 1 MiB；格式不符时保存返回 400，`.env` 中已有的无效值按空配置运行并在管理页面顶部列出
+- `.env` 中保存为一行带双引号的转义字符串；手写时可以用单引号包住整段 JSON：`MODEL_SYSTEM_PROMPTS='{"gemini-4-*":{"text":"…"}}'`
+- 也可以用进程环境变量设置，取值是同样的一行 JSON，换行写成 `\n`；此时管理页面中这一项只读。多行文字转义后写进环境变量不便阅读和修改，推荐在管理页面编辑
 
 ## 详细文档
 

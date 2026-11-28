@@ -865,6 +865,7 @@ func configFromDTO(value api.RuntimeConfig) config.Config {
 		ModelMapping:           value.ModelMapping,
 		ModelChannels:          value.ModelChannels,
 		ModelAccounts:          value.ModelAccounts,
+		ModelSystemPrompts:     value.ModelSystemPrompts,
 		APIKeyAccounts:         value.APIKeyAccounts,
 		WAABackend:             value.WAABackend,
 		MediaOutput:            value.MediaOutput,

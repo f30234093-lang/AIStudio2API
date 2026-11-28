@@ -88,6 +88,7 @@ The three projects connect to AI Studio, the Gemini web app and Antigravity, and
 - **Decision Model**: `gemini-decision-1` answers many yes/no, choice, and score questions about one shared input in a single call to `/v1beta/decisions`, returning calibrated probabilities and confidence; input can be text, images, audio, video, and PDF, and only input tokens are billed; this model is hidden on the AI Studio website, where choosing it only shows sample apps, and this service can use it directly
 - **YouTube Input**: YouTube video URLs are read as external video attachments; with `YOUTUBE_LINKS` enabled, YouTube links in message text are read as video too
 - **Video Understanding Controls**: Gemini and Interactions support per-video start/end offsets, sampling rates greater than 0 and up to 24 FPS, and static/agentic processing; agentic results preserve server-side processing steps and conversation history
+- **Per-Model System Prompts**: Give a model a system prompt (model role, project rules and so on) in its model details; it is merged into every request to that model by prepending, appending or replacing, consistently for generation and token counting across protocols, so client projects don't each need a copy. See [Per-model system prompts](#per-model-system-prompts)
 - **Smart Model Switching**: Discover models from AI Studio and route through the `model` field; with `DISCOVER_HIDDEN_MODELS` enabled, models that AI Studio hasn't made public yet are added to the model list once the account is confirmed to be able to use them
 - **Google Tools**: Search, Image Search, URL Context, Code Execution, and Maps
 - **Files and Transcribe**: File upload, metadata, content, deletion, and audio transcription
@@ -688,6 +689,7 @@ Process environment variables override the same keys in `.env`, and those settin
 | `MODEL_MAPPING` | empty | Client model names mapped to catalog models, each item `alias:model ID`, comma separated |
 | `MODEL_CHANNELS` | empty | Limit a model to one channel, each item `model ID:playground` or `model ID:build`; also selectable in model details on the Model catalog page, applied on save |
 | `MODEL_ACCOUNTS` | empty | Accounts a model may use, each item `model ID:account\|account`; models not listed can use every account. Also selectable in model details on the Model catalog page, applied on save |
+| `MODEL_SYSTEM_PROMPTS` | empty | System prompts merged into the system instruction per model: a JSON object keyed by model ID or a pattern with `*`, each value `{"mode": "prepend", "text": "…"}`. Usually edited in model details on the Model catalog page, applied on save; format and rules in [Per-model system prompts](#per-model-system-prompts) |
 | `BUILD_NATIVE_NONSTREAM` | `true` | With the Build channel enabled, prefer native Build unary calls for non-streaming requests; log any fallback to stream collection |
 | `NONSTREAM_KEEPALIVE` | `true` | When a non-streaming request waits longer than 10 seconds, return 200 first and keep the connection open with periodic newlines |
 | `FAKE_STREAM` | `false` | Streaming requests get the full result as a non-streaming generation, retry on another account if it fails midway, then stream it in the protocol format; heartbeats continue while waiting |
@@ -843,6 +845,51 @@ Authentication files are stored in `auth/` by default:
 
 The lowercase Google email is the account directory, management UI identity, and log source. `.leases` coordinates account-directory access, while the runtime lease in the user cache allows one WAA Worker per email on the current computer.
 
+
+### Per-Model System Prompts
+
+Give a model a system prompt (model role, project rules and so on) and the service merges it into the system instruction of every request to that model, so client projects don't each need their own copy.
+
+Open a model on the Model catalog page, pick a merge mode under "System prompt", enter the text and save; it applies right away, and requests already running are unaffected. Saving empty text removes the model's entry. The details of a `-build` model show which entry it currently uses. Patterns and entries of their own for `-search` models are edited as JSON under Settings → Models & protocols → Model system prompts. Both places save `MODEL_SYSTEM_PROMPTS` in `.env`.
+
+| Merge mode | `mode` | Effect |
+| --- | --- | --- |
+| Prepend (default) | `prepend` | The text goes before the client system prompt, separated by a blank line |
+| Append | `append` | The text goes after the client system prompt, separated by a blank line |
+| Replace | `replace` | The client system prompt is dropped and only the text is used; with empty text, requests have no system prompt |
+
+- When the client sends no system prompt, all three modes use the configured text as the system instruction; a request with only a system instruction and no conversation is sent as a user turn, just like a client system prompt
+- The service first removes client marker sentences and identity sentences with attribution from the client system prompt following the [system prompt rewrite rules](docs/protocol.md), then merges the configured text; the configured text is sent as is, so sentences like "You are … built by …" in it are kept
+- Generation requests from OpenAI Chat, Responses, Anthropic Messages, Gemini, Interactions and the API playground are merged in one place; `countTokens`, Anthropic `count_tokens` and Responses `input_tokens` merge the same entry, so counts match the system instruction generation sends
+- Instructions the service adds itself, such as continuation rewriting (`CONTINUATION_PROMPT`) and the reply tool, still come last
+
+Matching uses the model ID the service actually calls: after `MODEL_MAPPING` and the thinking suffix are resolved and catalog aliases are replaced with the catalog model ID. For example, with `MODEL_MAPPING=claude-haiku-5-5:gemini-3.8-flash`, a request for `claude-haiku-5-5(low)` looks up `gemini-3.8-flash`. A `*` in a key matches any run of characters, as in `gemini-4-*`, `*-build` or `*`. Lookup order:
+
+1. Exact IDs: a `-search` model checks `<model>-search`, then `<model>`; a `-build` model checks `<model>-build`, then `<model>`; other models check their own ID
+2. Without an exact entry, patterns: among patterns matching any ID from step 1, the one with the most characters other than `*` wins, and ties go to the key that sorts first
+
+So a variant uses its own entry when it has one and otherwise the base model's, and exact entries always win over patterns. An exact entry with empty text still matches, so `{"text": ""}` in the JSON keeps one model out of a pattern.
+
+`-build` models are answered by the Build coding assistant with its own server-side system prompt, which can't be replaced. The configured text goes into the assistant's custom instructions (`CodeAssistantOffline` field 9) like a client system prompt, after the service's workspace tool rule and function call instructions, and moves into the instructions file when the custom instructions exceed 24000 bytes; Replace only replaces the client system prompt. After the entry changes, the next turn of the same conversation is sent with the new text.
+
+Live and Robotics (`/v1/live`, `/v1/robotics/stream`) don't merge entries: a session sends its setup frame once when it connects and the system instruction is part of the session resumption binding, so changing an entry mid-session would break resumption; live transcription models don't accept a system instruction either. Live clients that need one send it in the setup `system_instruction`.
+
+`MODEL_SYSTEM_PROMPTS` format:
+
+```json
+{
+  "gemini-4-*": {"text": "You are a senior Go engineer.\nAnswer in English and keep code comments short."},
+  "gemini-4-argon-search": {"mode": "append", "text": "Link the search results you cite."},
+  "gemini-3.8-flash": {"mode": "replace", "text": "You are a translator. Output only the translation."}
+}
+```
+
+With this configuration, `gemini-4-argon` and `gemini-4-argon-build` get the Go engineer text prepended, `gemini-4-argon-search` uses its own appended text, `gemini-3.8-flash` and `gemini-3.8-flash-search` use only the translator text, and other models are unchanged.
+
+- `mode` defaults to `prepend` and is case-insensitive; `text` is trimmed; keys lose a `models/` prefix and must not be empty or duplicated afterwards
+- The whole value is at most 1 MiB; saving an invalid value returns 400, and an invalid value already in `.env` runs as an empty configuration and is listed at the top of the console
+- `.env` stores it on one line as a double-quoted escaped string; when writing it by hand you can wrap the JSON in single quotes: `MODEL_SYSTEM_PROMPTS='{"gemini-4-*":{"text":"…"}}'`
+- It can also be set as a process environment variable holding the same one-line JSON with line breaks written as `\n`; the setting is then read-only in the console. Multi-line text escaped into an environment variable is hard to read and edit, so editing in the console is recommended
 
 ## Documentation
 

@@ -456,6 +456,8 @@ type GenerateRequest struct {
 	UserMessageRewrite string `json:"-"`
 	// ThinkingGuard 表示引导思考阶段保持简洁抽象不复述敏感词并将思考上限收敛到低档，以减轻思考阶段触发上游过滤截断
 	ThinkingGuard bool `json:"-"`
+	// SearchAlias 表示客户端请求的是 -search 搜索型号，Model 已是去掉后缀的基础型号；按模型配置的系统提示词先查 <模型>-search
+	SearchAlias bool `json:"-"`
 	// continuationRound 为自动续写的轮次，首轮为 0
 	continuationRound int
 	// continuationToken 为上一轮响应给出的续写 token
@@ -478,6 +480,8 @@ type TokenCountRequest struct {
 	Tools    Tools     `json:"tools,omitempty"`
 	// MediaResolution 为请求级输入媒体分辨率，取 Gemini API 枚举名
 	MediaResolution string `json:"media_resolution,omitempty"`
+	// SearchAlias 与 GenerateRequest.SearchAlias 相同，计数与生成查找同一条按模型配置的系统提示词
+	SearchAlias bool `json:"-"`
 }
 
 // TokenCount 表示上游返回的权威计数

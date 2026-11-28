@@ -322,7 +322,7 @@ func (s *server) countAnthropicTokens(w http.ResponseWriter, r *http.Request, re
 	generateRequest = s.prepareSearch(generateRequest)
 	count, err := s.service.CountTokens(r.Context(), aistudio.TokenCountRequest{
 		Model: generateRequest.Model, System: generateRequest.System, Contents: generateRequest.Contents,
-		Tools: generateRequest.Tools,
+		Tools: generateRequest.Tools, SearchAlias: generateRequest.SearchAlias,
 	})
 	if err != nil {
 		if shouldWriteRequestError(r, err) {

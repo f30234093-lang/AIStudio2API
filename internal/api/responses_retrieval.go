@@ -34,7 +34,7 @@ func (s *server) handleResponsesInputTokens(w http.ResponseWriter, r *http.Reque
 	}
 	count, err := s.service.CountTokens(r.Context(), aistudio.TokenCountRequest{
 		Model: prepared.generate.Model, System: prepared.generate.System, Contents: prepared.generate.Contents,
-		Tools: prepared.generate.Tools,
+		Tools: prepared.generate.Tools, SearchAlias: prepared.generate.SearchAlias,
 	})
 	if err != nil {
 		if shouldWriteRequestError(r, err) {

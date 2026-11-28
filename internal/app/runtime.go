@@ -347,6 +347,7 @@ func (service *trackedService) ApplyHotConfig(cfg config.Config) {
 			StripThoughtSignatures: cfg.StripThoughtSignatures,
 			ContinuationRewrite:    cfg.ContinuationRewrite,
 			ContinuationPrompt:     cfg.ContinuationPrompt,
+			SystemPrompts:          modelSystemPrompts(cfg.ModelSystemPrompts),
 		})
 	}
 	buildNative := cfg.BuildNativeNonstream

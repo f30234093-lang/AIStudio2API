@@ -144,3 +144,35 @@ func TestAdminConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestAdminConfigModelSystemPrompts 核对管理接口保存的按模型系统提示词写入 .env 并随配置返回，转换后的查找表让 -build 型号沿用基础模型的配置，格式不符时拒绝保存
+func TestAdminConfigModelSystemPrompts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	if err := config.Default().Save(path); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	pool := aistudio.NewAccountPool(nil, 1)
+	admin := &runtimeAdmin{configPath: path, requests: newRequestRegistry(), pool: pool, service: &trackedService{pool: pool}}
+	value, err := admin.RuntimeConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompts := `{"gemini-4-pro":{"mode":"append","text":"第一行\n第二行"}}`
+	value.ModelSystemPrompts = prompts
+	if value, err = admin.UpdateRuntimeConfig(ctx, value); err != nil || value.ModelSystemPrompts != prompts {
+		t.Fatalf("value.ModelSystemPrompts = %q, err = %v", value.ModelSystemPrompts, err)
+	}
+	saved, err := config.Load(path)
+	if err != nil || saved.ModelSystemPrompts != prompts {
+		t.Fatalf("saved.ModelSystemPrompts = %q, err = %v", saved.ModelSystemPrompts, err)
+	}
+	prompt, ok := modelSystemPrompts(saved.ModelSystemPrompts).Lookup("gemini-4-pro-build", false)
+	if !ok || prompt != (aistudio.SystemPrompt{Mode: aistudio.SystemPromptAppend, Text: "第一行\n第二行"}) {
+		t.Fatalf("prompt = %+v, ok = %v", prompt, ok)
+	}
+	value.ModelSystemPrompts = `{"gemini-4-pro":{"mode":"insert"}}`
+	if _, err := admin.UpdateRuntimeConfig(ctx, value); err == nil {
+		t.Fatal("mode 无效时应拒绝保存")
+	}
+}

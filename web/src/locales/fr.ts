@@ -623,6 +623,27 @@ export const messages: Record<TranslationKey, string> = {
   'models.accountsSaved': 'Comptes enregistrés et appliqués',
   'models.channelAll': 'Tous les canaux',
   'models.channelSaved': 'Canal enregistré et appliqué',
+  'models.systemPrompt': 'Prompt système',
+  'models.systemPromptMode': 'Mode de fusion',
+  'models.systemPromptPrepend': 'Avant',
+  'models.systemPromptAppend': 'Après',
+  'models.systemPromptReplace': 'Remplacer',
+  'models.systemPromptPlaceholder': 'Rôle du modèle, règles du projet, etc.',
+  'models.systemPromptHelp':
+    "Ajouté à l'instruction système de chaque requête vers ce modèle : Avant le place devant le prompt système du client, Après derrière, et il est utilisé seul si le client n'en envoie pas. Les variantes -search et -build sans entrée propre utilisent celle-ci. Enregistrer un texte vide supprime l'entrée",
+  'models.systemPromptReplaceHelp':
+    "Ignore le prompt système envoyé par le client et n'utilise que ce texte ; avec un texte vide, les requêtes n'ont pas de prompt système",
+  'models.systemPromptAssistantHelp':
+    "L'assistant Build répond à ce modèle avec son propre prompt système ; ce texte est ajouté aux instructions personnalisées de l'assistant après les notes d'outils du service, et Remplacer ne remplace que le prompt système du client",
+  'models.systemPromptInherited': "Utilise actuellement l'entrée de {key}",
+  'models.systemPromptClear': "Supprimer l'entrée",
+  'models.systemPromptSaved': 'Prompt système enregistré et appliqué',
+  'models.systemPromptCleared': 'Prompt système supprimé et appliqué',
+  'settings.modelSystemPrompts': 'Prompts système des modèles',
+  'settings.modelSystemPromptsHelp':
+    'Objet JSON indexé par ID de modèle ou par motif avec *, chaque valeur {"mode": "prepend", "text": "…"} avec mode prepend, append ou replace ; modifiable aussi dans les détails du modèle',
+  'settings.modelSystemPromptsInvalid':
+    'Valeur non valide : un objet JSON est requis et mode doit être prepend, append ou replace',
   'settings.activeValue': 'Valeur active',
   'settings.previewFallback':
     '{configured} est occupé ou indisponible ; l’aperçu écoute sur {active}',

@@ -33,6 +33,16 @@ func modelAccounts(value string) map[string][]string {
 	return accounts
 }
 
+// modelSystemPrompts 把 MODEL_SYSTEM_PROMPTS 转成按模型查找的系统提示词，配置已在保存与启动时校验
+func modelSystemPrompts(value string) aistudio.SystemPrompts {
+	parsed, _ := config.ParseModelSystemPrompts(value)
+	prompts := make(map[string]aistudio.SystemPrompt, len(parsed))
+	for model, prompt := range parsed {
+		prompts[model] = aistudio.SystemPrompt{Mode: aistudio.SystemPromptMode(prompt.Mode), Text: prompt.Text}
+	}
+	return aistudio.NewSystemPrompts(prompts)
+}
+
 // accountOrder 把 ACCOUNT_ORDER 拆成依次排列的账户 ID
 func accountOrder(value string) []string {
 	return strings.FieldsFunc(value, func(char rune) bool { return char == ',' || unicode.IsSpace(char) })

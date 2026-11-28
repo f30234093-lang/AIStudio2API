@@ -620,6 +620,27 @@ export const messages: Record<TranslationKey, string> = {
   'models.accountsSaved': 'Konten gespeichert und aktiv',
   'models.channelAll': 'Alle Kanäle',
   'models.channelSaved': 'Kanal gespeichert und aktiv',
+  'models.systemPrompt': 'Systemprompt',
+  'models.systemPromptMode': 'Zusammenführung',
+  'models.systemPromptPrepend': 'Davor',
+  'models.systemPromptAppend': 'Danach',
+  'models.systemPromptReplace': 'Ersetzen',
+  'models.systemPromptPlaceholder': 'Modellrolle, Projektregeln usw.',
+  'models.systemPromptHelp':
+    'Wird in die Systemanweisung jeder Anfrage an dieses Modell übernommen: Davor setzt den Text vor den Systemprompt des Clients, Danach dahinter; sendet der Client keinen, wird er allein verwendet. -search- und -build-Varianten ohne eigenen Eintrag verwenden diesen. Leerer Text entfernt den Eintrag beim Speichern',
+  'models.systemPromptReplaceHelp':
+    'Verwirft den vom Client gesendeten Systemprompt und verwendet nur diesen Text; bei leerem Text haben Anfragen keinen Systemprompt',
+  'models.systemPromptAssistantHelp':
+    'Der Build-Assistent beantwortet dieses Modell mit seinem eigenen Systemprompt; dieser Text kommt in die benutzerdefinierten Anweisungen des Assistenten nach den Werkzeughinweisen des Dienstes, Ersetzen ersetzt nur den Systemprompt des Clients',
+  'models.systemPromptInherited': 'Verwendet derzeit den Eintrag für {key}',
+  'models.systemPromptClear': 'Eintrag entfernen',
+  'models.systemPromptSaved': 'Systemprompt gespeichert und aktiv',
+  'models.systemPromptCleared': 'Systemprompt entfernt und aktiv',
+  'settings.modelSystemPrompts': 'Systemprompts der Modelle',
+  'settings.modelSystemPromptsHelp':
+    'JSON-Objekt mit Modell-IDs oder Mustern mit * als Schlüsseln, jeder Wert {"mode": "prepend", "text": "…"} mit mode prepend, append oder replace; auch in den Modelldetails bearbeitbar',
+  'settings.modelSystemPromptsInvalid':
+    'Kein gültiger Wert: Ein JSON-Objekt ist nötig, und mode muss prepend, append oder replace sein',
   'settings.activeValue': 'Aktiver Wert',
   'settings.previewFallback':
     '{configured} ist belegt oder nicht verfügbar; die Vorschau lauscht auf {active}',

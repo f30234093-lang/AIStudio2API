@@ -1,9 +1,17 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { parseAccountBindings } from '@/accountBindings'
 import { api } from '@/api'
 import { channelLabelKey, useI18n, type TranslationKey } from '@/i18n'
 import { capabilityNames, outputLimit, priceLines, tokenLimit } from '@/playground/catalog'
+import {
+  formatSystemPrompts,
+  lookupSystemPrompt,
+  parseSystemPrompts,
+  systemPromptModes,
+  type SystemPrompt,
+  type SystemPromptMode,
+} from '@/systemPrompts'
 import type { Account, Model, ServiceConfig, UpstreamChannel } from '@/types'
 import { useQueryText } from '@/url'
 import AccountFilterMenu from './AccountFilterMenu.vue'
@@ -93,6 +101,71 @@ async function setModelAccounts(model: Model, ids: string[]): Promise<void> {
   await saveConfig(
     { model_accounts: [...bindings].map(([id, value]) => `${id}:${value.join('|')}`).join(',') },
     t('models.accountsSaved'),
+  )
+}
+
+// systemPrompts 是已保存的按模型系统提示词
+const systemPrompts = computed(
+  () =>
+    parseSystemPrompts(props.config?.model_system_prompts ?? '') ?? new Map<string, SystemPrompt>(),
+)
+
+// systemPromptLocked 表示 MODEL_SYSTEM_PROMPTS 由环境变量决定，详情中不能编辑
+const systemPromptLocked = computed(
+  () => props.config?.environment.includes('MODEL_SYSTEM_PROMPTS') ?? false,
+)
+
+// systemPromptModeKeys 是合并方式的界面名称
+const systemPromptModeKeys: Record<SystemPromptMode, TranslationKey> = {
+  prepend: 'models.systemPromptPrepend',
+  append: 'models.systemPromptAppend',
+  replace: 'models.systemPromptReplace',
+}
+
+// promptDraft 是详情中编辑的系统提示词，打开另一个模型或配置变化时从已保存的配置读取
+const promptDraft = ref<SystemPrompt>({ mode: 'prepend', text: '' })
+
+// ownSystemPrompt 返回模型自己的系统提示词配置，没有时为 undefined
+function ownSystemPrompt(model: Model): SystemPrompt | undefined {
+  return systemPrompts.value.get(model.id)
+}
+
+watch(
+  () => [detail.value?.id, props.config?.model_system_prompts],
+  () => {
+    const own = detail.value ? ownSystemPrompt(detail.value) : undefined
+    promptDraft.value = own ? { ...own } : { mode: 'prepend', text: '' }
+  },
+  { immediate: true },
+)
+
+// inheritedSystemPrompt 是模型没有自己的配置时沿用的基础模型或通配项的键，没有时为空
+const inheritedSystemPrompt = computed(() => {
+  if (detail.value === null || ownSystemPrompt(detail.value) !== undefined) return ''
+  return lookupSystemPrompt(systemPrompts.value, detail.value.id)?.key ?? ''
+})
+
+// promptChanged 判断详情中的系统提示词与已保存的不同，文字为空的前置或后置等于没有配置
+const promptChanged = computed(() => {
+  if (detail.value === null) return false
+  const own = ownSystemPrompt(detail.value)
+  const text = promptDraft.value.text.trim()
+  const empty = text === '' && promptDraft.value.mode !== 'replace'
+  if (own === undefined) return !empty
+  return empty || own.mode !== promptDraft.value.mode || own.text !== text
+})
+
+// setSystemPrompt 保存模型的系统提示词，prompt 为 null 或文字为空的前置与后置时删去该模型的配置
+async function setSystemPrompt(model: Model, prompt: SystemPrompt | null): Promise<void> {
+  if (props.config === null) return
+  const prompts = new Map(systemPrompts.value)
+  const text = prompt?.text.trim() ?? ''
+  const removed = prompt === null || (text === '' && prompt.mode !== 'replace')
+  if (removed) prompts.delete(model.id)
+  else prompts.set(model.id, { mode: prompt.mode, text })
+  await saveConfig(
+    { model_system_prompts: formatSystemPrompts(prompts) },
+    t(removed ? 'models.systemPromptCleared' : 'models.systemPromptSaved'),
   )
 }
 
@@ -478,6 +551,78 @@ function modelSummary(model: Model): string {
             @change="setModelAccounts(detail!, $event)"
           />
           <p class="mt-1.5 text-xs text-gray-500">{{ t('models.accountsHelp') }}</p>
+        </div>
+        <div v-if="config && detail.methods.includes('generateContent')">
+          <label for="model-system-prompt" class="mb-2 block text-xs text-gray-500">{{
+            t('models.systemPrompt')
+          }}</label>
+          <fieldset :disabled="saving || systemPromptLocked" class="space-y-2 disabled:opacity-60">
+            <div
+              role="group"
+              :aria-label="t('models.systemPromptMode')"
+              class="flex flex-wrap gap-2"
+            >
+              <button
+                v-for="mode in systemPromptModes"
+                :key="mode"
+                type="button"
+                class="rounded px-2.5 py-1 text-xs transition"
+                :class="
+                  promptDraft.mode === mode
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-raised text-gray-400 hover:text-gray-200'
+                "
+                :aria-pressed="promptDraft.mode === mode"
+                @click="promptDraft.mode = mode"
+              >
+                {{ t(systemPromptModeKeys[mode]) }}
+              </button>
+            </div>
+            <textarea
+              id="model-system-prompt"
+              v-model="promptDraft.text"
+              class="block w-full resize-y rounded-md border border-line bg-canvas px-3 py-2 text-xs leading-5 text-white transition focus:border-blue-500 focus:outline-none"
+              :placeholder="t('models.systemPromptPlaceholder')"
+              rows="6"
+              spellcheck="false"
+            />
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="rounded bg-blue-600 px-3 py-1 text-xs text-white transition hover:bg-blue-500 disabled:opacity-50"
+                :disabled="!promptChanged"
+                @click="setSystemPrompt(detail!, promptDraft)"
+              >
+                {{ t('common.save') }}
+              </button>
+              <button
+                v-if="ownSystemPrompt(detail)"
+                type="button"
+                class="rounded bg-raised px-3 py-1 text-xs text-gray-400 transition hover:text-gray-200"
+                @click="setSystemPrompt(detail!, null)"
+              >
+                {{ t('models.systemPromptClear') }}
+              </button>
+            </div>
+          </fieldset>
+          <p class="mt-1.5 text-xs text-gray-500">
+            {{
+              t(
+                promptDraft.mode === 'replace'
+                  ? 'models.systemPromptReplaceHelp'
+                  : 'models.systemPromptHelp',
+              )
+            }}
+          </p>
+          <p v-if="accountRisk(detail)" class="mt-1 text-xs text-gray-500">
+            {{ t('models.systemPromptAssistantHelp') }}
+          </p>
+          <p v-if="inheritedSystemPrompt" class="mt-1 text-xs text-gray-400">
+            {{ t('models.systemPromptInherited').replace('{key}', inheritedSystemPrompt) }}
+          </p>
+          <p v-if="systemPromptLocked" class="mt-1 text-xs text-gray-400">
+            {{ t('settings.environmentLocked').replace('{key}', 'MODEL_SYSTEM_PROMPTS') }}
+          </p>
         </div>
         <div>
           <span class="mb-2 block text-xs text-gray-500">{{ t('models.methods') }}</span>

@@ -367,6 +367,7 @@ Camoufox 运行中与服务的 WebDriver BiDi 连接断开时，服务最多等 
 | `MODEL_MAPPING` | 模型别名映射 | 空 |
 | `MODEL_CHANNELS` | 按模型指定上游通道 | 空 |
 | `MODEL_ACCOUNTS` | 按模型限定可用账户 | 空 |
+| `MODEL_SYSTEM_PROMPTS` | 按模型并入的系统提示词 | 空 |
 | `BUILD_NATIVE_NONSTREAM` | Build 非流式优先原生单次调用 | `true` |
 | `NONSTREAM_KEEPALIVE` | 非流式请求保活 | `true` |
 | `FAKE_STREAM` | 假流式输出 | `false` |
@@ -407,6 +408,7 @@ Camoufox 运行中与服务的 WebDriver BiDi 连接断开时，服务最多等 
 - `MODEL_MAPPING`：逗号分隔，每项以最后一个 `:` 分成别名与模型 ID；保存后立即生效
 - `MODEL_CHANNELS`：逗号分隔，每项以最后一个 `:` 分成模型 ID 与通道 `playground` 或 `build`；保存后立即生效
 - `MODEL_ACCOUNTS`：逗号分隔，每项以最后一个 `:` 分成模型 ID 与以 `|` 分隔的账户 ID，该模型的自动选号只在这些账户中进行并与 `API_KEY_ACCOUNTS` 取交集；指定账户与绑定文件的请求不受此限制；未列出的模型可用全部账户；保存后立即生效
+- `MODEL_SYSTEM_PROMPTS`：JSON 对象，键为模型 ID 或含 `*` 的通配项，值为 `mode`（`prepend`、`append` 或 `replace`，省略时为 `prepend`）与 `text`，不超过 1 MiB；`.env` 以 `strconv.Quote` 写成一行，读取时一行最长 8 MiB；`internal/aistudio/system_prompt.go` 的 `modelSystem` 在 `clientSystem` 删句之后并入，`normalizeTurns` 与 `countTurns` 都经它改写系统指令；`-search` 型号由 `ResolveSearchGenerateRequest` 标记 `SearchAlias`，计数请求从同一生成请求带上该标记；Live 与 Robotics 不并入；匹配与合并规则见 README 的“按模型系统提示词”；保存后立即生效
 - `BUILD_NATIVE_NONSTREAM`：启用 Build 通道时，非流式请求优先选择 Build 原生单次调用
 - `NONSTREAM_KEEPALIVE`：非流式请求等待结果期间每 10 秒写出一个换行
 - `FAKE_STREAM`：流式请求按非流式取得完整结果后再以流式输出

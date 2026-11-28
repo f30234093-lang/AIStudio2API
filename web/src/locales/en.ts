@@ -615,6 +615,27 @@ export const messages: Record<TranslationKey, string> = {
   'models.accountsSaved': 'Accounts saved and in effect',
   'models.channelAll': 'All channels',
   'models.channelSaved': 'Channel saved and in effect',
+  'models.systemPrompt': 'System prompt',
+  'models.systemPromptMode': 'Merge mode',
+  'models.systemPromptPrepend': 'Prepend',
+  'models.systemPromptAppend': 'Append',
+  'models.systemPromptReplace': 'Replace',
+  'models.systemPromptPlaceholder': 'Model role, project rules and so on',
+  'models.systemPromptHelp':
+    'Merged into the system instruction of every request to this model: Prepend puts it before the client system prompt, Append after it, and it is used alone when the client sends none. -search and -build variants without their own entry use this one. Saving empty text removes the entry',
+  'models.systemPromptReplaceHelp':
+    'Drops the system prompt the client sends and uses only this text; with empty text, requests have no system prompt',
+  'models.systemPromptAssistantHelp':
+    'The Build assistant answers this model with its own system prompt; this text goes into the assistant custom instructions after the service tool notes, and Replace only replaces the client system prompt',
+  'models.systemPromptInherited': 'Currently uses the entry for {key}',
+  'models.systemPromptClear': 'Remove entry',
+  'models.systemPromptSaved': 'System prompt saved and in effect',
+  'models.systemPromptCleared': 'System prompt removed and in effect',
+  'settings.modelSystemPrompts': 'Model system prompts',
+  'settings.modelSystemPromptsHelp':
+    'JSON object keyed by model ID or a pattern with *, each value {"mode": "prepend", "text": "…"} with mode prepend, append or replace; also editable in model details',
+  'settings.modelSystemPromptsInvalid':
+    'Not a valid value: needs a JSON object, and mode must be prepend, append or replace',
   'settings.activeValue': 'Active',
   'settings.previewFallback':
     '{configured} is in use or unavailable, so the preview service uses {active}',

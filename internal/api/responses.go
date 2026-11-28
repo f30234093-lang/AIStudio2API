@@ -830,6 +830,7 @@ func (s *server) compactOverThreshold(ctx context.Context, request *responsesReq
 	}
 	count, err := s.service.CountTokens(ctx, aistudio.TokenCountRequest{
 		Model: prepared.generate.Model, System: prepared.generate.System, Contents: prepared.generate.Contents, Tools: prepared.generate.Tools,
+		SearchAlias: prepared.generate.SearchAlias,
 	})
 	if err != nil || count.InputTokens <= threshold {
 		return nil, err

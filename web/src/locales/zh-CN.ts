@@ -586,6 +586,27 @@ export const messages = {
   'models.accountsSaved': '账户已保存，立即生效',
   'models.channelAll': '全部通道',
   'models.channelSaved': '通道已保存，立即生效',
+  'models.systemPrompt': '系统提示词',
+  'models.systemPromptMode': '合并方式',
+  'models.systemPromptPrepend': '前置',
+  'models.systemPromptAppend': '后置',
+  'models.systemPromptReplace': '替换',
+  'models.systemPromptPlaceholder': '模型角色、项目规则等',
+  'models.systemPromptHelp':
+    '并入发往该模型的每个请求的系统指令：前置放在客户端系统提示之前，后置放在之后，客户端没有系统提示时单独使用；-search 与 -build 型号没有自己的配置时沿用这里的配置。文字为空时保存即删除配置',
+  'models.systemPromptReplaceHelp':
+    '丢掉客户端发来的系统提示，只用这里的文字；文字为空时请求不带系统提示',
+  'models.systemPromptAssistantHelp':
+    '此型号由 Build 助手带着它自己的系统提示词回答，这里的文字写进助手的自定义指令，排在服务的工具说明之后；替换只替换客户端系统提示',
+  'models.systemPromptInherited': '当前沿用 {key} 的配置',
+  'models.systemPromptClear': '删除配置',
+  'models.systemPromptSaved': '系统提示词已保存，立即生效',
+  'models.systemPromptCleared': '系统提示词已删除，立即生效',
+  'settings.modelSystemPrompts': '模型系统提示词',
+  'settings.modelSystemPromptsHelp':
+    'JSON 对象，键为模型 ID 或含 * 的通配项，值写成 {"mode": "prepend", "text": "…"}，mode 可为 prepend、append 或 replace；也可在模型详情中编辑',
+  'settings.modelSystemPromptsInvalid':
+    '不是有效的配置：需要 JSON 对象，mode 只能是 prepend、append 或 replace',
   'settings.activeValue': '当前生效',
   'settings.previewFallback': '{configured} 被占用或不可用，预览服务已改用 {active}',
   'settings.pendingService': 'WAA 后端或账户状态目录已修改，重启生成服务后生效。',

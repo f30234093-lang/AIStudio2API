@@ -9,6 +9,7 @@ import { desktopPlatform, keepPage, sendDesktop } from '@/desktop'
 import { channelLabelKey, useI18n, type TranslationKey } from '@/i18n'
 import type { IconName } from '@/icons'
 import { maskedProxy } from '@/proxy'
+import { parseSystemPrompts } from '@/systemPrompts'
 import type { Account, FirstEventLatency, Model, ServiceConfig, UpstreamChannel } from '@/types'
 import { useQueryParam } from '@/url'
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui'
@@ -117,6 +118,7 @@ const sections: {
       'model_mapping',
       'model_channels',
       'model_accounts',
+      'model_system_prompts',
       'nonstream_keepalive',
       'fake_stream',
       'youtube_links',
@@ -403,6 +405,11 @@ function focusKeyInput(): void {
   input?.scrollIntoView({ block: 'center' })
   input?.focus({ preventScroll: true })
 }
+
+// systemPromptsInvalid 表示表单中的模型系统提示词不是服务端接受的 JSON 对象
+const systemPromptsInvalid = computed(
+  () => parseSystemPrompts(form.model_system_prompts ?? '') === null,
+)
 
 // modelIDs 是模型目录中的全部模型 ID
 const modelIDs = computed(() => props.models.map((model) => model.id))
@@ -1230,6 +1237,28 @@ async function saveConfig(): Promise<void> {
                 :add-label="t('settings.addModelChannel')"
                 @change="form.model_accounts = $event"
               />
+            </SettingRow>
+            <SettingRow
+              :label="t('settings.modelSystemPrompts')"
+              control-id="setting-model-system-prompts"
+              wide
+              :description="t('settings.modelSystemPromptsHelp')"
+              effect="immediate"
+              :changed="changedFields.has('model_system_prompts')"
+              :env="environmentKey('model_system_prompts')"
+            >
+              <textarea
+                id="setting-model-system-prompts"
+                v-model.trim="form.model_system_prompts"
+                :class="[inputClass, 'resize-y font-mono text-xs']"
+                :aria-invalid="systemPromptsInvalid"
+                placeholder='{"gemini-4-*": {"mode": "prepend", "text": "…"}}'
+                rows="6"
+                spellcheck="false"
+              />
+              <p v-if="systemPromptsInvalid" class="mt-1 text-xs text-red-300">
+                {{ t('settings.modelSystemPromptsInvalid') }}
+              </p>
             </SettingRow>
             <SettingRow
               :label="t('settings.nonstreamKeepalive')"

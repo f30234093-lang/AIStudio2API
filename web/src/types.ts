@@ -497,6 +497,8 @@ export interface ServiceConfig {
   model_mapping: string
   model_channels: string
   model_accounts: string
+  // model_system_prompts 是 JSON 对象形式的按模型系统提示词，键为模型 ID 或含 * 的通配项
+  model_system_prompts: string
   api_key_accounts: string
   waa_backend: 'camoufox' | 'spidermonkey'
   media_output: 'inline' | 'url'

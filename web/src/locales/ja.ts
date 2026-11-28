@@ -619,6 +619,27 @@ export const messages: Record<TranslationKey, string> = {
   'models.accountsSaved': 'アカウントを保存し、すぐに反映しました',
   'models.channelAll': 'すべてのチャネル',
   'models.channelSaved': 'チャネルを保存し、すぐに反映しました',
+  'models.systemPrompt': 'システムプロンプト',
+  'models.systemPromptMode': '結合方法',
+  'models.systemPromptPrepend': '前に追加',
+  'models.systemPromptAppend': '後に追加',
+  'models.systemPromptReplace': '置き換え',
+  'models.systemPromptPlaceholder': 'モデルの役割、プロジェクトのルールなど',
+  'models.systemPromptHelp':
+    'このモデルへのすべてのリクエストのシステム指示に加えます。前に追加はクライアントのシステムプロンプトの前、後に追加は後に置き、クライアントがシステムプロンプトを送らないときは単独で使います。自身の設定がない -search と -build の型番はこの設定を使います。テキストを空にして保存すると設定を削除します',
+  'models.systemPromptReplaceHelp':
+    'クライアントが送るシステムプロンプトを捨て、このテキストだけを使います。空のときリクエストはシステムプロンプトなしになります',
+  'models.systemPromptAssistantHelp':
+    'この型番は Build アシスタントが独自のシステムプロンプトで回答します。このテキストはアシスタントのカスタム指示の、サービスのツール説明の後に書き込まれます。置き換えはクライアントのシステムプロンプトだけを置き換えます',
+  'models.systemPromptInherited': '現在 {key} の設定を使用しています',
+  'models.systemPromptClear': '設定を削除',
+  'models.systemPromptSaved': 'システムプロンプトを保存し、すぐに反映しました',
+  'models.systemPromptCleared': 'システムプロンプトを削除し、すぐに反映しました',
+  'settings.modelSystemPrompts': 'モデルのシステムプロンプト',
+  'settings.modelSystemPromptsHelp':
+    'モデル ID または * を含むパターンをキーとする JSON オブジェクト。値は {"mode": "prepend", "text": "…"} で、mode は prepend、append、replace のいずれかです。モデル詳細でも編集できます',
+  'settings.modelSystemPromptsInvalid':
+    '有効な値ではありません。JSON オブジェクトが必要で、mode は prepend、append、replace のいずれかです',
   'settings.activeValue': '適用中の値',
   'settings.previewFallback':
     '{configured} は使用中または利用できないため、プレビューは {active} で待ち受けています',

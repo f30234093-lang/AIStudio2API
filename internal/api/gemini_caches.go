@@ -337,6 +337,7 @@ func (s *server) handleGeminiCacheCreate(w http.ResponseWriter, r *http.Request)
 	counted := s.prepareSearch(cached)
 	count, err := s.service.CountTokens(r.Context(), aistudio.TokenCountRequest{
 		Model: counted.Model, System: counted.System, Contents: counted.Contents, Tools: counted.Tools,
+		SearchAlias: counted.SearchAlias,
 	})
 	if err != nil {
 		if shouldWriteRequestError(r, err) {

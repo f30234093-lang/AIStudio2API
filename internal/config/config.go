@@ -3,7 +3,11 @@ package config
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -50,6 +54,7 @@ var configKeys = [...]string{
 	"MODEL_MAPPING",
 	"MODEL_CHANNELS",
 	"MODEL_ACCOUNTS",
+	"MODEL_SYSTEM_PROMPTS",
 	"WAA_BACKEND",
 	"MEDIA_OUTPUT",
 	"MEDIA_BASE_URL",
@@ -180,6 +185,7 @@ type Config struct {
 	ModelMapping           string
 	ModelChannels          string
 	ModelAccounts          string
+	ModelSystemPrompts     string
 	WAABackend             string
 	MediaOutput            string
 	MediaBaseURL           string
@@ -298,6 +304,7 @@ var configSetters = map[string]func(*Config, string) error{
 	"MODEL_MAPPING":            textSetter(func(c *Config) *string { return &c.ModelMapping }, strings.TrimSpace),
 	"MODEL_CHANNELS":           textSetter(func(c *Config) *string { return &c.ModelChannels }, strings.TrimSpace),
 	"MODEL_ACCOUNTS":           textSetter(func(c *Config) *string { return &c.ModelAccounts }, strings.TrimSpace),
+	"MODEL_SYSTEM_PROMPTS":     textSetter(func(c *Config) *string { return &c.ModelSystemPrompts }, strings.TrimSpace),
 	"API_KEY_ACCOUNTS":         textSetter(func(c *Config) *string { return &c.APIKeyAccounts }, strings.TrimSpace),
 	"WAA_BACKEND":              setWAABackend,
 	"MEDIA_OUTPUT":             textSetter(func(c *Config) *string { return &c.MediaOutput }, lowerTrim),
@@ -468,6 +475,10 @@ var configChecks = []configCheck{
 	}},
 	{[]string{"MODEL_ACCOUNTS"}, func(c Config) error {
 		_, err := ParseModelAccounts(c.ModelAccounts)
+		return err
+	}},
+	{[]string{"MODEL_SYSTEM_PROMPTS"}, func(c Config) error {
+		_, err := ParseModelSystemPrompts(c.ModelSystemPrompts)
 		return err
 	}},
 	{[]string{"API_KEY_ACCOUNTS"}, func(c Config) error {
@@ -696,6 +707,7 @@ func (c Config) envValues() map[string]string {
 		"MODEL_MAPPING":            c.ModelMapping,
 		"MODEL_CHANNELS":           c.ModelChannels,
 		"MODEL_ACCOUNTS":           c.ModelAccounts,
+		"MODEL_SYSTEM_PROMPTS":     c.ModelSystemPrompts,
 		"API_KEY_ACCOUNTS":         c.APIKeyAccounts,
 		"WAA_BACKEND":              c.WAABackend,
 		"MEDIA_OUTPUT":             c.MediaOutput,
@@ -891,6 +903,66 @@ func ParseModelAccounts(value string) (map[string][]string, error) {
 	return accounts, nil
 }
 
+// ModelSystemPrompt 是 MODEL_SYSTEM_PROMPTS 中一个模型 ID 或通配项的系统提示词与合并方式
+type ModelSystemPrompt struct {
+	Mode string `json:"mode,omitempty"`
+	Text string `json:"text"`
+}
+
+// SystemPromptModes 是 MODEL_SYSTEM_PROMPTS 的合并方式，第一项为省略 mode 时的默认值
+var SystemPromptModes = []string{"prepend", "append", "replace"}
+
+// maxModelSystemPrompts 是 MODEL_SYSTEM_PROMPTS 的字节数上限，写入 .env 后的一行不超过 envLineLimit
+const maxModelSystemPrompts = 1 << 20
+
+// errModelSystemPrompts 是 MODEL_SYSTEM_PROMPTS 不是所需 JSON 对象时的原因
+var errModelSystemPrompts = errors.New("MODEL_SYSTEM_PROMPTS 必须是以模型 ID 为键、值含 mode 与 text 的 JSON 对象")
+
+// ParseModelSystemPrompts 解析 JSON 对象形式的 MODEL_SYSTEM_PROMPTS：键为模型 ID 或含 * 的通配项，去掉首尾空白与 models/ 前缀后不能为空或重复；值的 mode 为 prepend、append 或 replace，省略时为 prepend，text 去掉首尾空白
+func ParseModelSystemPrompts(value string) (map[string]ModelSystemPrompt, error) {
+	prompts := make(map[string]ModelSystemPrompt)
+	if strings.TrimSpace(value) == "" {
+		return prompts, nil
+	}
+	if len(value) > maxModelSystemPrompts {
+		return nil, fmt.Errorf("MODEL_SYSTEM_PROMPTS 不能超过 1 MiB")
+	}
+	decoder := json.NewDecoder(strings.NewReader(value))
+	decoder.DisallowUnknownFields()
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, errModelSystemPrompts
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errModelSystemPrompts, err)
+		}
+		var prompt ModelSystemPrompt
+		if err := decoder.Decode(&prompt); err != nil {
+			return nil, fmt.Errorf("%w: %v", errModelSystemPrompts, err)
+		}
+		model := strings.TrimPrefix(strings.TrimSpace(token.(string)), "models/")
+		if model == "" {
+			return nil, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中的模型 ID 不能为空")
+		}
+		if _, exists := prompts[model]; exists {
+			return nil, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 重复", model)
+		}
+		mode := cmp.Or(lowerTrim(prompt.Mode), SystemPromptModes[0])
+		if !slices.Contains(SystemPromptModes, mode) {
+			return nil, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 的 mode 必须是 prepend、append 或 replace", model)
+		}
+		prompts[model] = ModelSystemPrompt{Mode: mode, Text: strings.TrimSpace(prompt.Text)}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, fmt.Errorf("%w: %v", errModelSystemPrompts, err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errModelSystemPrompts
+	}
+	return prompts, nil
+}
+
 // accountIDs 返回以 | 分隔、去掉空白的各个账户 ID
 func accountIDs(value string) []string {
 	var ids []string
@@ -1015,6 +1087,9 @@ func ValidateProxy(value string) error {
 	return nil
 }
 
+// envLineLimit 是 .env 中一行的字节数上限，容纳写成一行带引号的 MODEL_SYSTEM_PROMPTS
+const envLineLimit = 8 << 20
+
 // readEnvFile 读取 env 文件中的配置键，并返回文件是否含注释行
 func readEnvFile(path string) (map[string]string, bool, error) {
 	values := make(map[string]string)
@@ -1029,6 +1104,7 @@ func readEnvFile(path string) (map[string]string, bool, error) {
 	defer file.Close()
 
 	scanner := bufio.NewScanner(file)
+	scanner.Buffer(nil, envLineLimit)
 	for lineNumber := 1; scanner.Scan(); lineNumber++ {
 		line := strings.TrimSpace(scanner.Text())
 		if strings.HasPrefix(line, "#") {

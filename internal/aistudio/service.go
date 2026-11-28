@@ -27,6 +27,14 @@ type RequestOptions struct {
 	StripThoughtSignatures bool
 	ContinuationRewrite    bool
 	ContinuationPrompt     string
+	// SystemPrompts 是按模型并入系统指令的系统提示词
+	SystemPrompts SystemPrompts
+}
+
+// systemPrompt 返回模型请求套用的按模型系统提示词，search 表示请求的是 -search 搜索型号，没有配置时为零值
+func (opts RequestOptions) systemPrompt(modelID string, search bool) SystemPrompt {
+	prompt, _ := opts.SystemPrompts.Lookup(modelID, search)
+	return prompt
 }
 
 // PooledService 在账户租约内调用协议客户端
@@ -844,15 +852,7 @@ func (s *PooledService) CountTokens(ctx context.Context, request TokenCountReque
 	if modelID == "" {
 		return TokenCount{}, fmt.Errorf("%w: CountTokens model 不能为空", ErrInvalidArgument)
 	}
-	opts := s.requestOptions()
-	request.System = clientSystem(request.System)
-	request.Contents = dropUserRejected(request.Contents)
-	if opts.YouTubeLinks {
-		request.Contents = attachYouTubeLinks(request.Contents)
-	}
-	if opts.StripThoughtSignatures {
-		request.Contents = stripThoughtSignatures(request.Contents)
-	}
+	request = countTurns(request, modelID, s.requestOptions())
 	systemOnly := len(request.Contents) == 0
 	if systemOnly {
 		if strings.TrimSpace(SystemText(request.System)) == "" {
@@ -872,6 +872,19 @@ func (s *PooledService) CountTokens(ctx context.Context, request TokenCountReque
 		count = systemOnlyCount(count)
 	}
 	return count, err
+}
+
+// countTurns 返回 CountTokens 发往上游前改写的系统指令与对话轮：系统指令与 Generate 一样经 modelSystem 改写并并入模型配置的系统提示词，计数与生成发送的系统指令一致
+func countTurns(request TokenCountRequest, modelID string, opts RequestOptions) TokenCountRequest {
+	request.System = modelSystem(request.System, opts.systemPrompt(modelID, request.SearchAlias))
+	request.Contents = dropUserRejected(request.Contents)
+	if opts.YouTubeLinks {
+		request.Contents = attachYouTubeLinks(request.Contents)
+	}
+	if opts.StripThoughtSignatures {
+		request.Contents = stripThoughtSignatures(request.Contents)
+	}
+	return request
 }
 
 // withAccountAttempts 按 selection 取号后以租约上下文与账户 ID 调用 call：成功时清除账户在 scope 上的冷却，上游要求验证或拒绝账户时标为服务受限，其余可换号的失败写入 scope 上的冷却后换到其他账户，尝试次数不超过请求开始时的可调度账户数，指定账户或沿用上下文租约时只试一次；全部候选账户冷却且不再排队时返回 AllCoolingError
@@ -936,7 +949,7 @@ func (s *PooledService) ValidateGenerateRequest(request GenerateRequest) error {
 		return fmt.Errorf("%w: GenerateContent model 不能为空", ErrInvalidArgument)
 	}
 	opts := s.requestOptions()
-	request.System, request.Contents = normalizeTurns(request.System, request.Contents, shouldRewriteAssistantTail(modelID, opts.ContinuationRewrite), opts.ContinuationPrompt)
+	request.System, request.Contents = normalizeTurns(request.System, request.Contents, shouldRewriteAssistantTail(modelID, opts.ContinuationRewrite), opts.ContinuationPrompt, opts.systemPrompt(modelID, request.SearchAlias))
 	if len(request.Contents) == 0 {
 		return fmt.Errorf("%w: 请求没有系统提示或对话内容", ErrInvalidArgument)
 	}
@@ -955,7 +968,7 @@ func (s *PooledService) generateTurns(request GenerateRequest) ([]string, []Cont
 // generateTurnsWith 按指定选项快照改写系统指令与对话轮
 func (s *PooledService) generateTurnsWith(request GenerateRequest, opts RequestOptions) ([]string, []Content) {
 	modelID := strings.TrimPrefix(strings.TrimSpace(request.Model), "models/")
-	system, contents := normalizeTurns(request.System, request.Contents, shouldRewriteAssistantTail(modelID, opts.ContinuationRewrite), opts.ContinuationPrompt)
+	system, contents := normalizeTurns(request.System, request.Contents, shouldRewriteAssistantTail(modelID, opts.ContinuationRewrite), opts.ContinuationPrompt, opts.systemPrompt(modelID, request.SearchAlias))
 	if opts.YouTubeLinks {
 		contents = attachYouTubeLinks(contents)
 	}

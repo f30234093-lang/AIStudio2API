@@ -615,6 +615,27 @@ export const messages: Record<TranslationKey, string> = {
   'models.accountsSaved': '계정을 저장했고 바로 적용됩니다',
   'models.channelAll': '모든 채널',
   'models.channelSaved': '채널을 저장했고 바로 적용됩니다',
+  'models.systemPrompt': '시스템 프롬프트',
+  'models.systemPromptMode': '병합 방식',
+  'models.systemPromptPrepend': '앞에 추가',
+  'models.systemPromptAppend': '뒤에 추가',
+  'models.systemPromptReplace': '대체',
+  'models.systemPromptPlaceholder': '모델 역할, 프로젝트 규칙 등',
+  'models.systemPromptHelp':
+    '이 모델로 가는 모든 요청의 시스템 지시에 합칩니다. 앞에 추가는 클라이언트 시스템 프롬프트 앞에, 뒤에 추가는 뒤에 두며, 클라이언트가 시스템 프롬프트를 보내지 않으면 단독으로 씁니다. 자체 설정이 없는 -search와 -build 모델은 이 설정을 따릅니다. 텍스트를 비우고 저장하면 설정이 삭제됩니다',
+  'models.systemPromptReplaceHelp':
+    '클라이언트가 보낸 시스템 프롬프트를 버리고 이 텍스트만 씁니다. 비어 있으면 요청에 시스템 프롬프트가 없습니다',
+  'models.systemPromptAssistantHelp':
+    '이 모델은 Build 어시스턴트가 자체 시스템 프롬프트로 답합니다. 이 텍스트는 어시스턴트의 맞춤 지시에서 서비스 도구 설명 뒤에 들어가며, 대체는 클라이언트 시스템 프롬프트만 바꿉니다',
+  'models.systemPromptInherited': '현재 {key} 설정을 따릅니다',
+  'models.systemPromptClear': '설정 삭제',
+  'models.systemPromptSaved': '시스템 프롬프트를 저장했고 바로 적용됩니다',
+  'models.systemPromptCleared': '시스템 프롬프트를 삭제했고 바로 적용됩니다',
+  'settings.modelSystemPrompts': '모델 시스템 프롬프트',
+  'settings.modelSystemPromptsHelp':
+    '모델 ID 또는 *가 들어간 패턴을 키로 하는 JSON 객체이며 값은 {"mode": "prepend", "text": "…"}입니다. mode는 prepend, append 또는 replace입니다. 모델 상세에서도 편집할 수 있습니다',
+  'settings.modelSystemPromptsInvalid':
+    '올바른 값이 아닙니다. JSON 객체여야 하며 mode는 prepend, append 또는 replace여야 합니다',
   'settings.activeValue': '현재 적용 값',
   'settings.previewFallback':
     '{configured} 주소가 사용 중이거나 사용할 수 없어 미리보기가 {active} 주소로 실행 중입니다',

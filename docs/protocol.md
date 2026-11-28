@@ -2288,6 +2288,8 @@ Gemini `GET /v1beta/models` 返回 `{"models":[...]}`，单模型路由直接返
 - `<system-conventions>` 与 `<system_conventions>` 块连同其中内容删去
 - 改写后为空的系统提示分段不发送
 
+生成与计数在上述改写之后并入 `MODEL_SYSTEM_PROMPTS` 为该模型配置的系统提示词：前置或后置时作为单独一段，与客户端系统提示之间隔一个空行；替换时只留配置的文字。配置的文字不经上述删句。模型的匹配与合并规则见 README 的“按模型系统提示词”。
+
 user 轮文本中含 `You are Codex, a coding agent based on GPT-5` 或 `You are Codex, an agent based on GPT-5` 的整句按同一规则删去，删句后为空的文本 part 不发送；其余文字出现在 user 轮、模型轮、工具声明与工具结果时保持原文。
 
 四套生成入口共享同一规范请求，输入映射如下：
@@ -3794,7 +3796,7 @@ setup 的生成设置：
 - 普通 Live 对话模型接受全部六项
 - 实时翻译模型只接受其中的 `system_instruction`，实时转录模型六项都不接受；带上不接受的项时返回 `invalid_request`
 - Robotics 与实时音乐模型不接受这六项，带上时返回 `invalid_request`
-- 系统指令按生成请求的系统提示规则改写后发送，并参与 setup 的 binding
+- 系统指令按生成请求的系统提示规则改写后发送，并参与 setup 的 binding；不并入 `MODEL_SYSTEM_PROMPTS`
 - 上下文达到 `trigger_tokens` 时，上游把上下文缩减到 `target_tokens`
 
 setup 之后的客户端对象统一字段为 `type`、可选 `text`、`mime_type`、Base64 `data`、`tool_responses`、`weighted_prompts`、`music_config`、`playback_control`。各帧字段：
