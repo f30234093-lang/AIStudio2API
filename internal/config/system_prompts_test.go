@@ -49,8 +49,11 @@ func TestModelSystemPromptsEnvRoundTrip(t *testing.T) {
 	if err := cfg.Save(path); err != nil {
 		t.Fatal(err)
 	}
-	if content := readTestEnv(t, path); len(content) <= 64*1024 || strings.Count(content, "\n") != 2 {
-		t.Fatalf(".env 有 %d 字节、%d 行", len(content), strings.Count(content, "\n"))
+	content := readTestEnv(t, path)
+	_, line, _ := strings.Cut(content, "MODEL_SYSTEM_PROMPTS=")
+	line, _, _ = strings.Cut(line, "\n")
+	if len(line) <= 64*1024 || strings.Count(content, "MODEL_SYSTEM_PROMPTS=") != 1 {
+		t.Fatalf(".env 有 %d 字节，MODEL_SYSTEM_PROMPTS 一行 %d 字节", len(content), len(line))
 	}
 	loaded, err := Load(path)
 	if err != nil {
