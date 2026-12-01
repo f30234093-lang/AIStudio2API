@@ -648,16 +648,30 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptHelp':
     'Wird in die Systemanweisung jeder Anfrage an dieses Modell übernommen: Davor setzt den Text vor den Systemprompt des Clients, Danach dahinter; sendet der Client keinen, wird er allein verwendet. -search- und -build-Varianten ohne eigenen Eintrag verwenden diesen. Leerer Text entfernt den Eintrag beim Speichern',
   'models.systemPromptReplaceHelp':
-    'Verwirft den vom Client gesendeten Systemprompt und verwendet nur diesen Text; bei leerem Text haben Anfragen keinen Systemprompt',
+    'Sucht und ersetzt im Systemprompt des Clients, eine Regel nach der anderen. Regex-Regeln verwenden Go-RE2-Syntax; im Ersatz verweisen $1 und ${name} auf Gruppen, $$ steht für ein $. Text-Regeln suchen den Text wörtlich. Die Regeln laufen auf dem Systemprompt, nachdem der Dienst Identitätssätze des Clients entfernt hat. Zum vollständigen Ersetzen (?s)^.*$ verwenden; das schreibt den Text auch, wenn der Client keinen sendet. Ist das Ergebnis leer, haben Anfragen keinen Systemprompt. Der Server prüft Regexe beim Speichern',
   'models.systemPromptAssistantHelp':
-    'Der Build-Assistent beantwortet dieses Modell mit seinem eigenen Systemprompt; dieser Text kommt in die benutzerdefinierten Anweisungen des Assistenten nach den Werkzeughinweisen des Dienstes, Ersetzen ersetzt nur den Systemprompt des Clients',
+    'Der Build-Assistent beantwortet dieses Modell mit seinem eigenen Systemprompt; dieser Text kommt in die benutzerdefinierten Anweisungen des Assistenten nach den Werkzeughinweisen des Dienstes, Ersetzen-Regeln ändern nur den Systemprompt des Clients',
   'models.systemPromptInherited': 'Verwendet derzeit den Eintrag für {key}',
   'models.systemPromptClear': 'Eintrag entfernen',
+  'models.systemPromptRuleType': 'Abgleich',
+  'models.systemPromptRuleRegex': 'Regex',
+  'models.systemPromptRuleLiteral': 'Text',
+  'models.systemPromptRuleUp': 'Nach oben',
+  'models.systemPromptRuleDown': 'Nach unten',
+  'models.systemPromptRuleRemove': 'Regel entfernen',
+  'models.systemPromptRulePattern': 'Suchen',
+  'models.systemPromptRulePatternPlaceholder': 'Zu suchender Regex, z. B. (?i)you are (\\w+)',
+  'models.systemPromptRuleLiteralPlaceholder': 'Zu suchender Text, wörtlich',
+  'models.systemPromptRuleReplacement': 'Ersetzen durch',
+  'models.systemPromptRuleReplacementPlaceholder': 'Ersatztext; leer lassen, um Treffer zu löschen',
+  'models.systemPromptRuleAdd': 'Regel hinzufügen',
+  'models.systemPromptRuleIncomplete':
+    'Eine Regel hat einen Ersatz, aber nichts zu suchen; Suchen ausfüllen, um zu speichern',
   'models.systemPromptSaved': 'Systemprompt gespeichert und aktiv',
   'models.systemPromptCleared': 'Systemprompt entfernt und aktiv',
   'settings.modelSystemPrompts': 'Systemprompts der Modelle',
   'settings.modelSystemPromptsHelp':
-    'JSON-Objekt mit Modell-IDs oder Mustern mit * als Schlüsseln, jeder Wert {"mode": "prepend", "text": "…"} mit mode prepend, append oder replace; auch in den Modelldetails bearbeitbar',
+    'JSON-Objekt mit Modell-IDs oder Mustern mit * als Schlüsseln. Davor und Danach werden als {"mode": "append", "text": "…"} geschrieben (mode bei prepend optional), Ersetzen als {"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}, mit "literal": true für Text-Regeln; auch in den Modelldetails bearbeitbar',
   'settings.modelSystemPromptsInvalid':
     'Kein gültiger Wert: Ein JSON-Objekt ist nötig, und mode muss prepend, append oder replace sein',
   'settings.activeValue': 'Aktiver Wert',

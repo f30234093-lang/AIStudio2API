@@ -1,13 +1,34 @@
-// SystemPromptMode 是按模型系统提示词与客户端系统提示的合并方式：前置、后置或替换
+// SystemPromptMode 是按模型系统提示词与客户端系统提示的合并方式：前置、后置或按规则替换
 export type SystemPromptMode = 'prepend' | 'append' | 'replace'
 
 // systemPromptModes 是可选的合并方式，第一项为省略 mode 时的默认值
 export const systemPromptModes: SystemPromptMode[] = ['prepend', 'append', 'replace']
 
-// SystemPrompt 是一个模型 ID 或通配项配置的系统提示词
+// SystemPromptRule 是替换方式下的一条查找替换规则：literal 为假时 pattern 是 Go RE2 正则，replacement 中的 $1、${name} 引用捕获组；为真时按纯文本查找
+export interface SystemPromptRule {
+  pattern: string
+  replacement: string
+  literal: boolean
+}
+
+// SystemPrompt 是一个模型 ID 或通配项配置的系统提示词：前置与后置使用 text，替换使用 rules
 export interface SystemPrompt {
   mode: SystemPromptMode
   text: string
+  rules: SystemPromptRule[]
+}
+
+// wholeSystemPromptPattern 与服务端一致匹配整段系统提示，旧版写 text 的替换方式按它改写为一条规则
+export const wholeSystemPromptPattern = '(?s)^.*$'
+
+// parseRule 解析一条替换规则，格式不符时返回 null
+function parseRule(item: unknown): SystemPromptRule | null {
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) return null
+  const { pattern, replacement, literal } = item as Record<string, unknown>
+  if (typeof pattern !== 'string' || pattern === '') return null
+  if (replacement !== undefined && typeof replacement !== 'string') return null
+  if (literal !== undefined && typeof literal !== 'boolean') return null
+  return { pattern, replacement: replacement ?? '', literal: literal ?? false }
 }
 
 // normalizeModelKey 与服务端一致去掉键的首尾空白与 models/ 前缀
@@ -15,7 +36,7 @@ function normalizeModelKey(key: string): string {
   return key.trim().replace(/^models\//, '')
 }
 
-// parseSystemPrompts 解析 JSON 对象形式的 MODEL_SYSTEM_PROMPTS，键去掉 models/ 前缀，mode 省略时为 prepend；格式不符时返回 null
+// parseSystemPrompts 与服务端一致解析 JSON 对象形式的 MODEL_SYSTEM_PROMPTS：键去掉 models/ 前缀，mode 省略时为 prepend；前置与后置使用 text，替换使用 rules，旧版替换方式写 text 或不写 rules 时改写为一条整段替换规则；格式不符时返回 null，正则能否编译由服务端保存时校验
 export function parseSystemPrompts(value: string): Map<string, SystemPrompt> | null {
   const prompts = new Map<string, SystemPrompt>()
   if (value.trim() === '') return prompts
@@ -27,32 +48,69 @@ export function parseSystemPrompts(value: string): Map<string, SystemPrompt> | n
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   for (const [key, item] of Object.entries(parsed as Record<string, unknown>)) {
-    if (item === null || typeof item !== 'object') return null
-    const { mode, text } = item as { mode?: unknown; text?: unknown }
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return null
+    const { mode, text, rules } = item as { mode?: unknown; text?: unknown; rules?: unknown }
     const normalizedMode =
       typeof mode === 'string' && mode.trim() ? mode.trim().toLowerCase() : 'prepend'
     if (!systemPromptModes.includes(normalizedMode as SystemPromptMode)) return null
     if (text !== undefined && typeof text !== 'string') return null
+    if (rules !== undefined && !Array.isArray(rules)) return null
+    const parsedRules: SystemPromptRule[] = []
+    for (const rule of rules ?? []) {
+      const parsedRule = parseRule(rule)
+      if (parsedRule === null) return null
+      parsedRules.push(parsedRule)
+    }
+    const trimmed = (text ?? '').trim()
+    if (normalizedMode !== 'replace') {
+      if (parsedRules.length > 0) return null
+      prompts.set(normalizeModelKey(key), {
+        mode: normalizedMode as SystemPromptMode,
+        text: trimmed,
+        rules: [],
+      })
+      continue
+    }
+    if (text !== undefined && parsedRules.length > 0) return null
     prompts.set(normalizeModelKey(key), {
-      mode: normalizedMode as SystemPromptMode,
-      text: (text ?? '').trim(),
+      mode: 'replace',
+      text: '',
+      rules:
+        parsedRules.length > 0
+          ? parsedRules
+          : [
+              {
+                pattern: wholeSystemPromptPattern,
+                replacement: trimmed.replaceAll('$', '$$$$'),
+                literal: false,
+              },
+            ],
     })
   }
   return prompts
 }
 
-// formatSystemPrompts 把系统提示词写回 MODEL_SYSTEM_PROMPTS 的 JSON 文本，键按字典序排列，前置方式省略 mode，没有配置时为空
+// formatSystemPrompts 把系统提示词写回 MODEL_SYSTEM_PROMPTS 的 JSON 文本，键按字典序排列，前置方式省略 mode，替换方式写 rules，纯文本规则才写 literal，没有配置时为空
 export function formatSystemPrompts(prompts: Map<string, SystemPrompt>): string {
   if (prompts.size === 0) return ''
   const entries = [...prompts].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
   return JSON.stringify(
     Object.fromEntries(
-      entries.map(([key, prompt]) => [
-        key,
-        prompt.mode === 'prepend'
-          ? { text: prompt.text }
-          : { mode: prompt.mode, text: prompt.text },
-      ]),
+      entries.map(([key, prompt]) => {
+        if (prompt.mode === 'prepend') return [key, { text: prompt.text }]
+        if (prompt.mode === 'append') return [key, { mode: prompt.mode, text: prompt.text }]
+        return [
+          key,
+          {
+            mode: prompt.mode,
+            rules: prompt.rules.map((rule) =>
+              rule.literal
+                ? { pattern: rule.pattern, replacement: rule.replacement, literal: true }
+                : { pattern: rule.pattern, replacement: rule.replacement },
+            ),
+          },
+        ]
+      }),
     ),
   )
 }

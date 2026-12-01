@@ -11,7 +11,23 @@ func userTurn(text string) []Content {
 	return []Content{{Role: RoleUser, Parts: []Part{{Text: text}}}}
 }
 
-// TestSystemPromptModes 核对三种合并方式：前置与后置时配置的文字单独成段并与客户端系统提示隔一个空行，替换时只留配置的文字，替换为空文字时没有系统指令
+// mustRule 返回一条查找替换规则，编译失败时终止测试
+func mustRule(t *testing.T, pattern, replacement string, literal bool) SystemPromptRule {
+	t.Helper()
+	rule, err := NewSystemPromptRule(pattern, replacement, literal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rule
+}
+
+// wholeReplace 返回把整段系统提示替换为 text 的替换方式配置
+func wholeReplace(t *testing.T, text string) SystemPrompt {
+	t.Helper()
+	return SystemPrompt{Mode: SystemPromptReplace, Rules: []SystemPromptRule{mustRule(t, `(?s)^.*$`, text, false)}}
+}
+
+// TestSystemPromptModes 核对三种合并方式：前置与后置时配置的文字单独成段并与客户端系统提示隔一个空行，替换时按规则改写客户端系统提示，整段替换为空时没有系统指令，没有规则时不改动
 func TestSystemPromptModes(t *testing.T) {
 	client := []string{"Answer in English.", " Keep it short."}
 	for _, test := range []struct {
@@ -21,8 +37,9 @@ func TestSystemPromptModes(t *testing.T) {
 	}{
 		{"prepend", SystemPrompt{Mode: SystemPromptPrepend, Text: "项目规则：使用 Go。"}, []string{"项目规则：使用 Go。\n\n", "Answer in English.", " Keep it short."}},
 		{"append", SystemPrompt{Mode: SystemPromptAppend, Text: "项目规则：使用 Go。"}, []string{"Answer in English.", " Keep it short.", "\n\n项目规则：使用 Go。"}},
-		{"replace", SystemPrompt{Mode: SystemPromptReplace, Text: "项目规则：使用 Go。"}, []string{"项目规则：使用 Go。"}},
-		{"replace with empty text", SystemPrompt{Mode: SystemPromptReplace}, nil},
+		{"replace whole", wholeReplace(t, "项目规则：使用 Go。"), []string{"项目规则：使用 Go。"}},
+		{"replace whole with empty text", wholeReplace(t, ""), nil},
+		{"replace without rules", SystemPrompt{Mode: SystemPromptReplace}, client},
 		{"prepend with empty text", SystemPrompt{Mode: SystemPromptPrepend}, client},
 		{"zero value", SystemPrompt{}, client},
 	} {
@@ -33,18 +50,50 @@ func TestSystemPromptModes(t *testing.T) {
 	}
 }
 
-// TestSystemPromptWithoutClientSystem 核对客户端没有系统提示时三种方式都以配置的文字作为系统指令，没有对话内容时与客户端系统提示一样作为 user 轮
+// TestSystemPromptWithoutClientSystem 核对客户端没有系统提示时前置、后置与整段替换都以配置的文字作为系统指令，没有对话内容时与客户端系统提示一样作为 user 轮
 func TestSystemPromptWithoutClientSystem(t *testing.T) {
-	for _, mode := range []SystemPromptMode{SystemPromptPrepend, SystemPromptAppend, SystemPromptReplace} {
-		prompt := SystemPrompt{Mode: mode, Text: "你是代码审查员。"}
+	for _, prompt := range []SystemPrompt{
+		{Mode: SystemPromptPrepend, Text: "你是代码审查员。"},
+		{Mode: SystemPromptAppend, Text: "你是代码审查员。"},
+		wholeReplace(t, "你是代码审查员。"),
+	} {
 		system, contents := normalizeTurns(nil, userTurn("hi"), false, "", prompt)
 		if !slices.Equal(system, []string{"你是代码审查员。"}) || len(contents) != 1 {
-			t.Errorf("%s: system = %q, contents = %#v", mode, system, contents)
+			t.Errorf("%s: system = %q, contents = %#v", prompt.Mode, system, contents)
 		}
 		system, contents = normalizeTurns(nil, nil, false, "", prompt)
 		if system != nil || len(contents) != 1 || contents[0].Parts[0].Text != "你是代码审查员。" {
-			t.Errorf("%s without contents: system = %q, contents = %#v", mode, system, contents)
+			t.Errorf("%s without contents: system = %q, contents = %#v", prompt.Mode, system, contents)
 		}
+	}
+}
+
+// TestSystemPromptReplaceRules 核对替换规则按顺序在 clientSystem 删句后的客户端系统提示全文上套用：正则展开捕获组，纯文本不按正则解释、不展开 $，能匹配跨段的文字并合成一段，没有改动时原样保留各段，全部删去时没有系统指令
+func TestSystemPromptReplaceRules(t *testing.T) {
+	client := []string{"Reply as Example Bot for Example Labs.", " Use (tabs).", " Model: claude-x."}
+	if got := clientSystem(slices.Clone(client)); !slices.Equal(got, client) {
+		t.Fatalf("clientSystem 不应改动测试用的系统提示，测试前提不成立: %q", got)
+	}
+	for _, test := range []struct {
+		name  string
+		rules []SystemPromptRule
+		want  []string
+	}{
+		{"regex with captures", []SystemPromptRule{mustRule(t, `(?i)reply as (\w+) bot`, "Reply as ${1} Assistant", false)}, []string{"Reply as Example Assistant for Example Labs. Use (tabs). Model: claude-x."}},
+		{"literal keeps metacharacters", []SystemPromptRule{mustRule(t, "(tabs)", "spaces", true)}, []string{"Reply as Example Bot for Example Labs. Use spaces. Model: claude-x."}},
+		{"literal does not expand $", []SystemPromptRule{mustRule(t, "Example Labs", "$1 Corp", true)}, []string{"Reply as Example Bot for $1 Corp. Use (tabs). Model: claude-x."}},
+		{"rules apply in order", []SystemPromptRule{mustRule(t, "Example", "Gemini", true), mustRule(t, `Gemini Bot`, "Gemini CLI", false), mustRule(t, `Model: \S+`, "", false)}, []string{"Reply as Gemini CLI for Gemini Labs. Use (tabs). "}},
+		{"match across segments", []SystemPromptRule{mustRule(t, `Labs\. Use`, "Labs. Always use", false)}, []string{"Reply as Example Bot for Example Labs. Always use (tabs). Model: claude-x."}},
+		{"no change keeps segments", []SystemPromptRule{mustRule(t, "Codex", "Gemini", true)}, client},
+		{"delete everything", []SystemPromptRule{mustRule(t, `(?s).*`, "", false)}, nil},
+	} {
+		system, _ := normalizeTurns(slices.Clone(client), userTurn("hi"), false, "", SystemPrompt{Mode: SystemPromptReplace, Rules: test.rules})
+		if !slices.Equal(system, test.want) {
+			t.Errorf("%s: system = %q, want %q", test.name, system, test.want)
+		}
+	}
+	if _, err := NewSystemPromptRule("(?<=a)b", "", false); err == nil {
+		t.Error("RE2 不支持的正则应编译失败")
 	}
 }
 
@@ -59,7 +108,7 @@ func TestSystemPromptAfterClientSystem(t *testing.T) {
 			t.Errorf("%s: system = %q", mode, text)
 		}
 	}
-	system, _ := normalizeTurns(slices.Clone(client), userTurn("hi"), false, "", SystemPrompt{Mode: SystemPromptReplace, Text: configured})
+	system, _ := normalizeTurns(slices.Clone(client), userTurn("hi"), false, "", wholeReplace(t, configured))
 	if !slices.Equal(system, []string{configured}) {
 		t.Errorf("replace: system = %q", system)
 	}
@@ -157,7 +206,7 @@ func TestCountTokensSystemMatchesGenerate(t *testing.T) {
 		SystemPrompts: NewSystemPrompts(map[string]SystemPrompt{
 			"gemini-4-pro":        {Mode: SystemPromptPrepend, Text: "pro rules"},
 			"gemini-4-pro-search": {Mode: SystemPromptAppend, Text: "search rules"},
-			"gemini-4-*":          {Mode: SystemPromptReplace, Text: "family rules"},
+			"gemini-4-*":          {Mode: SystemPromptReplace, Rules: []SystemPromptRule{mustRule(t, `Be (\w+)\.`, "Be $1 and precise.", false)}},
 		}),
 	}
 	service := &PooledService{}
@@ -169,7 +218,7 @@ func TestCountTokensSystemMatchesGenerate(t *testing.T) {
 		{"gemini-4-pro", false, "pro rules\n\nBe concise."},
 		{"gemini-4-pro", true, "Be concise.\n\nsearch rules"},
 		{"gemini-4-pro-build", false, "pro rules\n\nBe concise."},
-		{"gemini-4-flash", false, "family rules"},
+		{"gemini-4-flash", false, "Be concise and precise."},
 		{"gemini-3-pro", false, "Be concise."},
 	} {
 		system := []string{"You are a coding agent running in the Codex CLI. Be concise."}
@@ -197,7 +246,7 @@ func TestResolveSearchGenerateRequestMarksAlias(t *testing.T) {
 
 // TestSystemPromptReachesAssistantInstructions 核对 -build 型号套用基础模型的配置，配置的文字作为系统提示写进写代码助手的自定义指令，接在服务的工作区工具禁止说明之后，替换时不含客户端系统提示
 func TestSystemPromptReachesAssistantInstructions(t *testing.T) {
-	opts := RequestOptions{SystemPrompts: NewSystemPrompts(map[string]SystemPrompt{"gemini-4-pro": {Mode: SystemPromptReplace, Text: "你是 Go 代码审查员。"}})}
+	opts := RequestOptions{SystemPrompts: NewSystemPrompts(map[string]SystemPrompt{"gemini-4-pro": wholeReplace(t, "你是 Go 代码审查员。")})}
 	system, contents := (&PooledService{}).generateTurnsWith(GenerateRequest{Model: "gemini-4-pro-build", System: []string{"client rules"}, Contents: userTurn("hi")}, opts)
 	request, _, err := assistantToolPrompt(GenerateRequest{Model: "gemini-4-pro-build", System: system, Contents: contents}, 0, 0, false, false)
 	if err != nil {

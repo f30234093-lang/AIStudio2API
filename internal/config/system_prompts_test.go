@@ -2,17 +2,25 @@ package config
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-// TestParseModelSystemPrompts 核对键去掉 models/ 前缀、mode 省略时为 prepend 且不区分大小写、文字去掉首尾空白，格式不符、键为空或重复与未知 mode 时报错
+// TestParseModelSystemPrompts 核对键去掉 models/ 前缀、mode 省略时为 prepend 且不区分大小写、前置与后置的文字去掉首尾空白，替换方式的规则原样保留；格式不符、键为空或重复、未知 mode、前置或后置写 rules、替换同时写 text 与 rules、pattern 为空与正则无效时报错
 func TestParseModelSystemPrompts(t *testing.T) {
-	prompts, err := ParseModelSystemPrompts(`{"models/gemini-4-pro": {"text": "  你是代码审查员。\n只用中文。  "}, "gemini-4-*": {"mode": "Replace", "text": ""}}`)
+	prompts, err := ParseModelSystemPrompts(`{"models/gemini-4-pro": {"text": "  你是代码审查员。\n只用中文。  "}, "gemini-4-*": {"mode": "Replace", "rules": [{"pattern": "(?i)you are (\\w+)", "replacement": " I am $1 "}, {"pattern": "a.b", "replacement": "", "literal": true}]}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(prompts) != 2 || prompts["gemini-4-pro"] != (ModelSystemPrompt{Mode: "prepend", Text: "你是代码审查员。\n只用中文。"}) || prompts["gemini-4-*"] != (ModelSystemPrompt{Mode: "replace"}) {
+	want := map[string]ModelSystemPrompt{
+		"gemini-4-pro": {Mode: "prepend", Text: "你是代码审查员。\n只用中文。"},
+		"gemini-4-*": {Mode: "replace", Rules: []ModelSystemPromptRule{
+			{Pattern: `(?i)you are (\w+)`, Replacement: " I am $1 "},
+			{Pattern: "a.b", Literal: true},
+		}},
+	}
+	if !reflect.DeepEqual(prompts, want) {
 		t.Fatalf("prompts = %#v", prompts)
 	}
 	if prompts, err := ParseModelSystemPrompts("  "); err != nil || len(prompts) != 0 {
@@ -28,10 +36,35 @@ func TestParseModelSystemPrompts(t *testing.T) {
 		`{"gemini-4-pro": {"text": "a"}} {}`,
 		`{"gemini-4-pro": {"text": "a"}`,
 		`{"gemini-4-pro": {"text": "` + strings.Repeat("a", maxModelSystemPrompts) + `"}}`,
+		`{"gemini-4-pro": {"mode": "append", "text": "a", "rules": [{"pattern": "a", "replacement": "b"}]}}`,
+		`{"gemini-4-pro": {"mode": "replace", "text": "a", "rules": [{"pattern": "a", "replacement": "b"}]}}`,
+		`{"gemini-4-pro": {"mode": "replace", "rules": [{"pattern": "", "replacement": "b"}]}}`,
+		`{"gemini-4-pro": {"mode": "replace", "rules": [{"pattern": "(unclosed", "replacement": "b"}]}}`,
+		`{"gemini-4-pro": {"mode": "replace", "rules": [{"pattern": "(?<=a)b", "replacement": "c"}]}}`,
+		`{"gemini-4-pro": {"mode": "replace", "rules": [{"pattern": "a", "replace": "b"}]}}`,
 	} {
 		if _, err := ParseModelSystemPrompts(value); err == nil {
 			t.Errorf("ParseModelSystemPrompts(%.60q) 应报错", value)
 		}
+	}
+	if _, err := ParseModelSystemPrompts(`{"gemini-4-pro": {"mode": "replace", "rules": [{"pattern": "(unclosed", "replacement": "b", "literal": true}]}}`); err != nil {
+		t.Errorf("纯文本规则不按正则编译: %v", err)
+	}
+}
+
+// TestParseModelSystemPromptsLegacyReplace 核对旧版替换方式写 text 或什么都不写时改写为一条整段替换规则，文字中的 $ 写成 $$ 以免被当作捕获组引用
+func TestParseModelSystemPromptsLegacyReplace(t *testing.T) {
+	prompts, err := ParseModelSystemPrompts(`{"a": {"mode": "replace", "text": "  价格 $5，见 ${1}  "}, "b": {"mode": "replace", "text": ""}, "c": {"mode": "replace"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]ModelSystemPrompt{
+		"a": {Mode: "replace", Rules: []ModelSystemPromptRule{{Pattern: WholeSystemPromptPattern, Replacement: "价格 $$5，见 $${1}"}}},
+		"b": {Mode: "replace", Rules: []ModelSystemPromptRule{{Pattern: WholeSystemPromptPattern}}},
+		"c": {Mode: "replace", Rules: []ModelSystemPromptRule{{Pattern: WholeSystemPromptPattern}}},
+	}
+	if !reflect.DeepEqual(prompts, want) {
+		t.Fatalf("prompts = %#v", prompts)
 	}
 }
 

@@ -88,7 +88,7 @@
 - **决策模型**: `gemini-decision-1` 经 `/v1beta/decisions` 对同一份输入一次回答多个是非、单选与评分问题，返回校准后的概率与置信度；输入可以是文本、图片、音频、视频与 PDF，只计输入 token；这个模型在 AI Studio 官网中隐藏，官网选中后只显示示例应用，本服务可以直接使用
 - **YouTube 输入**: YouTube 视频 URL 作为外部视频附件读取；开启 `YOUTUBE_LINKS` 后，消息文本中的 YouTube 链接同样作为视频读取
 - **视频理解设置**: Gemini 与 Interactions 支持逐视频的起止时间、0–24 FPS 范围内的正数采样率和静态/Agentic 处理；Agentic 返回服务端处理步骤并支持历史续接
-- **按模型系统提示词**: 在模型详情中为模型配置系统提示词（模型角色、项目规则等），以前置、后置或替换方式并入发往该模型的每个请求，各协议的生成与计数一致生效，客户端项目里不用再各写一遍，见 [按模型系统提示词](#按模型系统提示词)
+- **按模型系统提示词**: 在模型详情中为模型配置系统提示词（模型角色、项目规则等），以前置或后置方式并入发往该模型的每个请求，或按正则与文本规则改写客户端系统提示，各协议的生成与计数一致生效，客户端项目里不用再各写一遍，见 [按模型系统提示词](#按模型系统提示词)
 - **智能模型切换**: 从 AI Studio 实时发现模型并按 `model` 字段路由；开启 `DISCOVER_HIDDEN_MODELS` 后，AI Studio 官网尚未公开的模型在确认账户能用后也会加入模型列表；在“模型目录”中可逐个选择模型是否在 API 中显示
 - **Google 工具**: 支持 Search、Image Search、URL Context、Code Execution 和 Maps
 - **Files 与 Transcribe**: 支持文件上传、查询、内容读取、删除和音频转录
@@ -690,7 +690,7 @@ cp .env.example .env
 | `MODEL_MAPPING` | 空 | 客户端模型名到目录模型的映射，每项写成 `别名:模型 ID`，逗号分隔多项 |
 | `MODEL_CHANNELS` | 空 | 限定模型只走一个通道，每项写成 `模型 ID:playground` 或 `模型 ID:build`；也可在“模型目录”的模型详情中选择，保存后立即生效 |
 | `MODEL_ACCOUNTS` | 空 | 模型可用的账户，每项写成 `模型 ID:账户\|账户`，未列出的模型可用全部账户；也可在“模型目录”的模型详情中勾选，保存后立即生效 |
-| `MODEL_SYSTEM_PROMPTS` | 空 | 按模型并入系统指令的系统提示词，JSON 对象，键为模型 ID 或含 `*` 的通配项，值写成 `{"mode": "prepend", "text": "…"}`；通常在“模型目录”的模型详情中编辑，保存后立即生效，格式与规则见 [按模型系统提示词](#按模型系统提示词) |
+| `MODEL_SYSTEM_PROMPTS` | 空 | 按模型并入系统指令的系统提示词，JSON 对象，键为模型 ID 或含 `*` 的通配项，前置与后置写成 `{"mode": "prepend", "text": "…"}`，替换写成 `{"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}`；通常在“模型目录”的模型详情中编辑，保存后立即生效，格式与规则见 [按模型系统提示词](#按模型系统提示词) |
 | `HIDE_MODELS` | 空 | 不在 API 中显示的模型 ID，逗号分隔；这些模型不出现在 `/v1/models`，请求时返回模型已在设置中隐藏的错误；也可在“模型目录”中逐个切换，保存后立即生效 |
 | `GENERATE_CONTENT_ACCOUNTS` | 空 | 被 Google 迁到任务接口的模型在这些账户上改用 GenerateContent 发送，账户 ID 逗号分隔；请求方式与官网不同，可能触发 Google 风控；保存后立即生效 |
 | `BUILD_NATIVE_NONSTREAM` | `true` | 启用 Build 通道时非流式请求优先使用 Build 原生单次调用；不可用时回退流式并记录原因 |
@@ -856,16 +856,16 @@ API 试用页的 HTML 预览运行在 `PREVIEW_LISTEN_ADDR` 提供的独立来�
 
 为某个模型配置一段系统提示词（模型角色、项目规则等），服务把它并入发往该模型的每个请求的系统指令，各客户端项目里不用再各写一遍。
 
-在“模型目录”中点开模型，在“系统提示词”中选择合并方式、填写文字后保存，立即生效，进行中的请求不受影响；文字为空时保存即删除该模型的配置。`-build` 型号的详情显示它当前沿用哪一项配置。通配项与 `-search` 型号自己的配置在“服务配置 → 模型与协议 → 模型系统提示词”中以 JSON 编辑。两处保存的都是 `.env` 中的 `MODEL_SYSTEM_PROMPTS`。
+在“模型目录”中点开模型，在“系统提示词”中选择合并方式，前置与后置填写文字、替换填写规则后保存，立即生效，进行中的请求不受影响；文字为空或没有规则时保存即删除该模型的配置。`-build` 型号的详情显示它当前沿用哪一项配置。通配项与 `-search` 型号自己的配置在“服务配置 → 模型与协议 → 模型系统提示词”中以 JSON 编辑。两处保存的都是 `.env` 中的 `MODEL_SYSTEM_PROMPTS`。
 
 | 合并方式 | `mode` | 效果 |
 | --- | --- | --- |
 | 前置（默认） | `prepend` | 配置的文字放在客户端系统提示之前，中间隔一个空行 |
 | 后置 | `append` | 配置的文字放在客户端系统提示之后，中间隔一个空行 |
-| 替换 | `replace` | 丢掉客户端系统提示，只用配置的文字；文字为空时请求不带系统提示 |
+| 替换 | `replace` | 按顺序套用 [替换规则](#替换规则)，用正则或文本在客户端系统提示中查找并替换 |
 
-- 客户端没有带系统提示时，三种方式都以配置的文字作为系统指令；请求只有系统指令、没有对话内容时，与客户端系统提示一样作为 user 轮发送
-- 服务先按 [系统提示改写规则](docs/protocol.md) 删去客户端系统提示中的客户端特征句与带归属声明的身份句，再并入配置的文字；配置的文字原样发送，其中的 “You are … built by …” 等句子不会被删
+- 客户端没有带系统提示时，前置与后置以配置的文字作为系统指令；请求只有系统指令、没有对话内容时，与客户端系统提示一样作为 user 轮发送
+- 服务先按 [系统提示改写规则](docs/protocol.md) 删去客户端系统提示中的客户端特征句与带归属声明的身份句，再并入配置的文字或套用替换规则；配置的文字与规则替换进去的文字原样发送，其中的 “You are … built by …” 等句子不会被删，规则也匹配不到已删去的句子
 - OpenAI Chat、Responses、Anthropic Messages、Gemini、Interactions 与 API 试用页的生成请求在同一处并入；`countTokens`、Anthropic `count_tokens` 与 Responses `input_tokens` 计数时并入同一条配置，计数与生成发送的系统指令一致
 - 续写改写（`CONTINUATION_PROMPT`）、回复工具等服务自己加的说明仍接在最后
 
@@ -876,7 +876,7 @@ API 试用页的 HTML 预览运行在 `PREVIEW_LISTEN_ADDR` 提供的独立来�
 
 所以变体有自己的配置时用自己的，没有时沿用基础模型的配置，精确项总是优先于通配项。文字为空的精确项同样参与匹配，可在 JSON 中写 `{"text": ""}` 让某个模型不套用通配项。
 
-`-build` 型号由 Build 写代码助手带着它自己的服务端系统提示词回复，这段提示词无法替换。配置的文字与客户端系统提示一样写进助手的自定义指令（`CodeAssistantOffline` field 9），排在服务的工作区工具禁止说明与函数调用说明之后，自定义指令超过 24000 字节时改写进说明文件；替换方式只替换客户端系统提示。配置修改后，同一段对话的下一轮按新的文字提交。
+`-build` 型号由 Build 写代码助手带着它自己的服务端系统提示词回复，这段提示词无法替换。配置的文字与客户端系统提示一样写进助手的自定义指令（`CodeAssistantOffline` field 9），排在服务的工作区工具禁止说明与函数调用说明之后，自定义指令超过 24000 字节时改写进说明文件；替换规则只改写客户端系统提示。配置修改后，同一段对话的下一轮按新的文字提交。
 
 Live 与 Robotics（`/v1/live`、`/v1/robotics/stream`）不并入配置：会话的 setup 帧在连接时发出一次，系统指令参与会话续接的 binding，会话中途修改配置会使续接失败；实时转录模型也不接受系统指令。Live 客户端需要时在 setup 的 `system_instruction` 中自带。
 
@@ -886,13 +886,37 @@ Live 与 Robotics（`/v1/live`、`/v1/robotics/stream`）不并入配置：会�
 {
   "gemini-4-*": {"text": "你是资深 Go 工程师。\n回答用简体中文，代码注释用中文。"},
   "gemini-4-argon-search": {"mode": "append", "text": "引用搜索结果时给出链接。"},
-  "gemini-3.8-flash": {"mode": "replace", "text": "你是翻译助手，只输出译文。"}
+  "gemini-3.8-flash": {"mode": "replace", "rules": [
+    {"pattern": "(?i)you are an? (\\w+) assistant", "replacement": "You are a ${1} translator"},
+    {"pattern": "(?s)<env>.*?</env>\\n?", "replacement": ""},
+    {"pattern": "(see CLAUDE.md)", "replacement": "(see GEMINI.md)", "literal": true}
+  ]},
+  "gemini-3.8-flash-lite": {"mode": "replace", "rules": [
+    {"pattern": "(?s)^.*$", "replacement": "你是翻译助手，只输出译文。"}
+  ]}
 }
 ```
 
-按这份配置，`gemini-4-argon` 与 `gemini-4-argon-build` 前置 Go 工程师的文字，`gemini-4-argon-search` 用自己的后置文字，`gemini-3.8-flash` 与 `gemini-3.8-flash-search` 只用翻译助手的文字，其余模型不改动。
+按这份配置，`gemini-4-argon` 与 `gemini-4-argon-build` 前置 Go 工程师的文字，`gemini-4-argon-search` 用自己的后置文字；`gemini-3.8-flash` 与 `gemini-3.8-flash-search` 把客户端系统提示中 “You are a coding assistant” 这类句子改成 translator、删去 `<env>…</env>` 块、把 `(see CLAUDE.md)` 原样换成 `(see GEMINI.md)`；`gemini-3.8-flash-lite` 整段换成翻译助手的文字；其余模型不改动。
 
-- `mode` 省略时为 `prepend`，不区分大小写；`text` 去掉首尾空白；键去掉 `models/` 前缀，去掉后为空或重复时报错
+#### 替换规则
+
+替换方式不写文字，而是写一组查找替换规则（`rules`）。规则作用在服务删去客户端特征句与身份句之后的客户端系统提示全文上，按顺序逐条执行，前一条的结果交给下一条，每条替换所有不重叠的匹配。
+
+| 类型 | 写法 | 说明 |
+| --- | --- | --- |
+| 正则（默认） | `{"pattern": "(?i)you are (\\w+)", "replacement": "You are ${1} CLI"}` | [Go RE2 语法](https://github.com/google/re2/wiki/Syntax)，不支持后行断言与反向引用；标志写在开头，如 `(?i)` 忽略大小写、`(?s)` 让 `.` 匹配换行、`(?m)` 让 `^`、`$` 按行匹配。`replacement` 中 `$1`、`${name}` 引用捕获组，`$$` 表示 `$`；`$1` 后面紧跟字母、数字或下划线时写成 `${1}` |
+| 文本 | `{"pattern": "Claude Code", "replacement": "Gemini CLI", "literal": true}` | 按原样查找，括号、点等字符不用转义，`replacement` 中的 `$` 不展开 |
+
+- `replacement` 为空或省略时删去匹配内容；`pattern` 不能为空
+- 规则没有改动时系统提示原样发送；有改动时合成一段发送，结果为空时请求不带系统提示
+- 客户端没有带系统提示时规则对空文本匹配：整段替换写 `(?s)^.*$`，客户端带不带系统提示都换成 `replacement`
+- 管理页面中每条规则可切换“正则”与“文本”、调整顺序；正则在保存时由服务端编译，无效时保存返回 400 并指出第几条规则
+- 旧版写成 `{"mode": "replace", "text": "…"}` 或只写 `{"mode": "replace"}` 的配置仍可读取，按一条 `(?s)^.*$` 替换为该文字的规则处理（文字中的 `$` 视为普通字符），在管理页面保存后改写为 `rules`
+
+`MODEL_SYSTEM_PROMPTS` 的取值规则：
+
+- `mode` 省略时为 `prepend`，不区分大小写；前置与后置使用 `text`，去掉首尾空白，不能写 `rules`；替换使用 `rules`，不能同时写 `text`，`pattern` 与 `replacement` 原样保留；键去掉 `models/` 前缀，去掉后为空或重复时报错
 - 整个取值不超过 1 MiB；格式不符时保存返回 400，`.env` 中已有的无效值按空配置运行并在管理页面顶部列出
 - `.env` 中保存为一行带双引号的转义字符串；手写时可以用单引号包住整段 JSON：`MODEL_SYSTEM_PROMPTS='{"gemini-4-*":{"text":"…"}}'`
 - 也可以用进程环境变量设置，取值是同样的一行 JSON，换行写成 `\n`；此时管理页面中这一项只读。多行文字转义后写进环境变量不便阅读和修改，推荐在管理页面编辑

@@ -38,7 +38,13 @@ func modelSystemPrompts(value string) aistudio.SystemPrompts {
 	parsed, _ := config.ParseModelSystemPrompts(value)
 	prompts := make(map[string]aistudio.SystemPrompt, len(parsed))
 	for model, prompt := range parsed {
-		prompts[model] = aistudio.SystemPrompt{Mode: aistudio.SystemPromptMode(prompt.Mode), Text: prompt.Text}
+		converted := aistudio.SystemPrompt{Mode: aistudio.SystemPromptMode(prompt.Mode), Text: prompt.Text}
+		for _, rule := range prompt.Rules {
+			if compiled, err := aistudio.NewSystemPromptRule(rule.Pattern, rule.Replacement, rule.Literal); err == nil {
+				converted.Rules = append(converted.Rules, compiled)
+			}
+		}
+		prompts[model] = converted
 	}
 	return aistudio.NewSystemPrompts(prompts)
 }

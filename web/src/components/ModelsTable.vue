@@ -12,6 +12,7 @@ import {
   systemPromptModes,
   type SystemPrompt,
   type SystemPromptMode,
+  type SystemPromptRule,
 } from '@/systemPrompts'
 import type { Account, Model, ServiceConfig, UpstreamChannel } from '@/types'
 import { useQueryText } from '@/url'
@@ -126,21 +127,66 @@ const systemPromptModeKeys: Record<SystemPromptMode, TranslationKey> = {
   replace: 'models.systemPromptReplace',
 }
 
-// promptDraft 是详情中编辑的系统提示词，打开另一个模型或配置变化时从已保存的配置读取
-const promptDraft = ref<SystemPrompt>({ mode: 'prepend', text: '' })
+// promptDraft 是详情中编辑的系统提示词，打开另一个模型或配置变化时从已保存的配置读取；前置与后置编辑 text，替换编辑 rules
+const promptDraft = ref<SystemPrompt>({ mode: 'prepend', text: '', rules: [] })
 
 // ownSystemPrompt 返回模型自己的系统提示词配置，没有时为 undefined
 function ownSystemPrompt(model: Model): SystemPrompt | undefined {
   return systemPrompts.value.get(model.id)
 }
 
+// emptyRule 返回一条待填写的正则规则
+function emptyRule(): SystemPromptRule {
+  return { pattern: '', replacement: '', literal: false }
+}
+
 watch(
   () => [detail.value?.id, props.config?.model_system_prompts],
   () => {
     const own = detail.value ? ownSystemPrompt(detail.value) : undefined
-    promptDraft.value = own ? { ...own } : { mode: 'prepend', text: '' }
+    promptDraft.value = own
+      ? { ...own, rules: own.rules.map((rule) => ({ ...rule })) }
+      : { mode: 'prepend', text: '', rules: [] }
   },
   { immediate: true },
+)
+
+// setPromptMode 切换合并方式，切到替换且没有规则时先放一条待填写的规则
+function setPromptMode(mode: SystemPromptMode): void {
+  promptDraft.value.mode = mode
+  if (mode === 'replace' && promptDraft.value.rules.length === 0)
+    promptDraft.value.rules.push(emptyRule())
+}
+
+// removeRule 删去替换方式的第 index 条规则
+function removeRule(index: number): void {
+  promptDraft.value.rules.splice(index, 1)
+}
+
+// moveRule 把第 index 条规则与相邻的规则对调，offset 为 -1 时上移、1 时下移
+function moveRule(index: number, offset: -1 | 1): void {
+  const rules = promptDraft.value.rules
+  const target = index + offset
+  if (target < 0 || target >= rules.length) return
+  ;[rules[index], rules[target]] = [rules[target]!, rules[index]!]
+}
+
+// draftPrompt 是将要保存的配置：前置与后置去掉文字首尾空白、不带规则，替换只保留填写了查找内容的规则；等于没有配置时为 null
+const draftPrompt = computed<SystemPrompt | null>(() => {
+  const draft = promptDraft.value
+  if (draft.mode !== 'replace') {
+    const text = draft.text.trim()
+    return text === '' ? null : { mode: draft.mode, text, rules: [] }
+  }
+  const rules = draft.rules.filter((rule) => rule.pattern !== '').map((rule) => ({ ...rule }))
+  return rules.length === 0 ? null : { mode: 'replace', text: '', rules }
+})
+
+// rulesIncomplete 表示替换方式中有规则写了替换内容却没写查找内容
+const rulesIncomplete = computed(
+  () =>
+    promptDraft.value.mode === 'replace' &&
+    promptDraft.value.rules.some((rule) => rule.pattern === '' && rule.replacement !== ''),
 )
 
 // inheritedSystemPrompt 是模型没有自己的配置时沿用的基础模型或通配项的键，没有时为空
@@ -149,24 +195,22 @@ const inheritedSystemPrompt = computed(() => {
   return lookupSystemPrompt(systemPrompts.value, detail.value.id)?.key ?? ''
 })
 
-// promptChanged 判断详情中的系统提示词与已保存的不同，文字为空的前置或后置等于没有配置
+// promptChanged 判断详情中将要保存的配置与已保存的不同，文字为空的前置或后置与没有规则的替换等于没有配置
 const promptChanged = computed(() => {
   if (detail.value === null) return false
   const own = ownSystemPrompt(detail.value)
-  const text = promptDraft.value.text.trim()
-  const empty = text === '' && promptDraft.value.mode !== 'replace'
-  if (own === undefined) return !empty
-  return empty || own.mode !== promptDraft.value.mode || own.text !== text
+  const draft = draftPrompt.value
+  if (own === undefined || draft === null) return (own === undefined) !== (draft === null)
+  return JSON.stringify(own) !== JSON.stringify(draft)
 })
 
-// setSystemPrompt 保存模型的系统提示词，prompt 为 null 或文字为空的前置与后置时删去该模型的配置
+// setSystemPrompt 保存模型的系统提示词，prompt 为 null 时删去该模型的配置
 async function setSystemPrompt(model: Model, prompt: SystemPrompt | null): Promise<void> {
   if (props.config === null) return
   const prompts = new Map(systemPrompts.value)
-  const text = prompt?.text.trim() ?? ''
-  const removed = prompt === null || (text === '' && prompt.mode !== 'replace')
+  const removed = prompt === null
   if (removed) prompts.delete(model.id)
-  else prompts.set(model.id, { mode: prompt.mode, text })
+  else prompts.set(model.id, prompt)
   await saveConfig(
     { model_system_prompts: formatSystemPrompts(prompts) },
     t(removed ? 'models.systemPromptCleared' : 'models.systemPromptSaved'),
@@ -642,12 +686,13 @@ function modelSummary(model: Model): string {
                     : 'bg-raised text-gray-400 hover:text-gray-200'
                 "
                 :aria-pressed="promptDraft.mode === mode"
-                @click="promptDraft.mode = mode"
+                @click="setPromptMode(mode)"
               >
                 {{ t(systemPromptModeKeys[mode]) }}
               </button>
             </div>
             <textarea
+              v-if="promptDraft.mode !== 'replace'"
               id="model-system-prompt"
               v-model="promptDraft.text"
               class="block w-full resize-y rounded-md border border-line bg-canvas px-3 py-2 text-xs leading-5 text-white transition focus:border-blue-500 focus:outline-none"
@@ -655,12 +700,117 @@ function modelSummary(model: Model): string {
               rows="6"
               spellcheck="false"
             />
+            <ol v-else id="model-system-prompt" class="space-y-2">
+              <li
+                v-for="(rule, index) in promptDraft.rules"
+                :key="index"
+                class="space-y-1.5 rounded-md border border-line bg-canvas p-2"
+              >
+                <div class="flex items-center gap-2">
+                  <span class="w-4 text-center text-xs text-gray-500 tabular-nums">{{
+                    index + 1
+                  }}</span>
+                  <div
+                    role="group"
+                    :aria-label="t('models.systemPromptRuleType')"
+                    class="flex gap-1"
+                  >
+                    <button
+                      v-for="literal in [false, true]"
+                      :key="String(literal)"
+                      type="button"
+                      class="rounded px-2 py-0.5 text-xs transition"
+                      :class="
+                        rule.literal === literal
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-raised text-gray-400 hover:text-gray-200'
+                      "
+                      :aria-pressed="rule.literal === literal"
+                      @click="rule.literal = literal"
+                    >
+                      {{
+                        t(
+                          literal
+                            ? 'models.systemPromptRuleLiteral'
+                            : 'models.systemPromptRuleRegex',
+                        )
+                      }}
+                    </button>
+                  </div>
+                  <div class="ml-auto flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      class="rounded p-1 text-gray-500 transition hover:text-gray-200 disabled:opacity-30"
+                      :title="t('models.systemPromptRuleUp')"
+                      :aria-label="t('models.systemPromptRuleUp')"
+                      :disabled="index === 0"
+                      @click="moveRule(index, -1)"
+                    >
+                      <UiIcon name="chevronUp" :size="14" />
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded p-1 text-gray-500 transition hover:text-gray-200 disabled:opacity-30"
+                      :title="t('models.systemPromptRuleDown')"
+                      :aria-label="t('models.systemPromptRuleDown')"
+                      :disabled="index === promptDraft.rules.length - 1"
+                      @click="moveRule(index, 1)"
+                    >
+                      <UiIcon name="chevronDown" :size="14" />
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded p-1 text-gray-500 transition hover:text-red-400"
+                      :title="t('models.systemPromptRuleRemove')"
+                      :aria-label="t('models.systemPromptRuleRemove')"
+                      @click="removeRule(index)"
+                    >
+                      <UiIcon name="trash" :size="14" />
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  v-model="rule.pattern"
+                  class="block w-full resize-y rounded border border-line bg-canvas px-2 py-1.5 font-mono text-xs leading-5 text-white transition focus:border-blue-500 focus:outline-none"
+                  :aria-label="t('models.systemPromptRulePattern')"
+                  :placeholder="
+                    t(
+                      rule.literal
+                        ? 'models.systemPromptRuleLiteralPlaceholder'
+                        : 'models.systemPromptRulePatternPlaceholder',
+                    )
+                  "
+                  rows="1"
+                  spellcheck="false"
+                />
+                <textarea
+                  v-model="rule.replacement"
+                  class="block w-full resize-y rounded border border-line bg-canvas px-2 py-1.5 text-xs leading-5 text-white transition focus:border-blue-500 focus:outline-none"
+                  :aria-label="t('models.systemPromptRuleReplacement')"
+                  :placeholder="t('models.systemPromptRuleReplacementPlaceholder')"
+                  rows="2"
+                  spellcheck="false"
+                />
+              </li>
+              <li>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded bg-raised px-2.5 py-1 text-xs text-gray-400 transition hover:text-gray-200"
+                  @click="promptDraft.rules.push(emptyRule())"
+                >
+                  <UiIcon name="add" :size="12" />{{ t('models.systemPromptRuleAdd') }}
+                </button>
+              </li>
+            </ol>
+            <p v-if="rulesIncomplete" class="text-xs text-amber-400">
+              {{ t('models.systemPromptRuleIncomplete') }}
+            </p>
             <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 class="rounded bg-blue-600 px-3 py-1 text-xs text-white transition hover:bg-blue-500 disabled:opacity-50"
-                :disabled="!promptChanged"
-                @click="setSystemPrompt(detail!, promptDraft)"
+                :disabled="!promptChanged || rulesIncomplete"
+                @click="setSystemPrompt(detail!, draftPrompt)"
               >
                 {{ t('common.save') }}
               </button>

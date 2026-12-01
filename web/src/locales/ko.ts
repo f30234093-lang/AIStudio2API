@@ -641,16 +641,30 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptHelp':
     '이 모델로 가는 모든 요청의 시스템 지시에 합칩니다. 앞에 추가는 클라이언트 시스템 프롬프트 앞에, 뒤에 추가는 뒤에 두며, 클라이언트가 시스템 프롬프트를 보내지 않으면 단독으로 씁니다. 자체 설정이 없는 -search와 -build 모델은 이 설정을 따릅니다. 텍스트를 비우고 저장하면 설정이 삭제됩니다',
   'models.systemPromptReplaceHelp':
-    '클라이언트가 보낸 시스템 프롬프트를 버리고 이 텍스트만 씁니다. 비어 있으면 요청에 시스템 프롬프트가 없습니다',
+    '클라이언트 시스템 프롬프트에서 규칙 순서대로 찾아 바꿉니다. 정규식은 Go RE2 문법이며 바꿀 내용의 $1, ${name}은 캡처 그룹을 가리키고 $$는 $입니다. 텍스트는 그대로 찾습니다. 규칙은 서비스가 클라이언트 신원 문장을 지운 뒤의 시스템 프롬프트에 적용됩니다. 전체를 바꾸려면 (?s)^.*$를 쓰며, 클라이언트가 시스템 프롬프트를 보내지 않아도 기록됩니다. 결과가 비면 요청에 시스템 프롬프트가 없습니다. 정규식은 저장할 때 서버가 검사합니다',
   'models.systemPromptAssistantHelp':
-    '이 모델은 Build 어시스턴트가 자체 시스템 프롬프트로 답합니다. 이 텍스트는 어시스턴트의 맞춤 지시에서 서비스 도구 설명 뒤에 들어가며, 대체는 클라이언트 시스템 프롬프트만 바꿉니다',
+    '이 모델은 Build 어시스턴트가 자체 시스템 프롬프트로 답합니다. 이 텍스트는 어시스턴트의 맞춤 지시에서 서비스 도구 설명 뒤에 들어가며, 대체 규칙은 클라이언트 시스템 프롬프트만 바꿉니다',
   'models.systemPromptInherited': '현재 {key} 설정을 따릅니다',
   'models.systemPromptClear': '설정 삭제',
+  'models.systemPromptRuleType': '일치 방식',
+  'models.systemPromptRuleRegex': '정규식',
+  'models.systemPromptRuleLiteral': '텍스트',
+  'models.systemPromptRuleUp': '위로',
+  'models.systemPromptRuleDown': '아래로',
+  'models.systemPromptRuleRemove': '규칙 삭제',
+  'models.systemPromptRulePattern': '찾기',
+  'models.systemPromptRulePatternPlaceholder': '찾을 정규식, 예: (?i)you are (\\w+)',
+  'models.systemPromptRuleLiteralPlaceholder': '찾을 텍스트, 그대로 일치',
+  'models.systemPromptRuleReplacement': '바꿀 내용',
+  'models.systemPromptRuleReplacementPlaceholder': '바꿀 텍스트, 비우면 일치한 부분을 지웁니다',
+  'models.systemPromptRuleAdd': '규칙 추가',
+  'models.systemPromptRuleIncomplete':
+    '바꿀 내용만 있는 규칙이 있습니다. 찾기를 채워야 저장할 수 있습니다',
   'models.systemPromptSaved': '시스템 프롬프트를 저장했고 바로 적용됩니다',
   'models.systemPromptCleared': '시스템 프롬프트를 삭제했고 바로 적용됩니다',
   'settings.modelSystemPrompts': '모델 시스템 프롬프트',
   'settings.modelSystemPromptsHelp':
-    '모델 ID 또는 *가 들어간 패턴을 키로 하는 JSON 객체이며 값은 {"mode": "prepend", "text": "…"}입니다. mode는 prepend, append 또는 replace입니다. 모델 상세에서도 편집할 수 있습니다',
+    '모델 ID 또는 *가 들어간 패턴을 키로 하는 JSON 객체입니다. 앞에 추가와 뒤에 추가는 {"mode": "append", "text": "…"}(앞에 추가는 mode 생략 가능), 대체는 {"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}로 쓰고 텍스트 규칙에는 "literal": true를 더합니다. 모델 상세에서도 편집할 수 있습니다',
   'settings.modelSystemPromptsInvalid':
     '올바른 값이 아닙니다. JSON 객체여야 하며 mode는 prepend, append 또는 replace여야 합니다',
   'settings.activeValue': '현재 적용 값',

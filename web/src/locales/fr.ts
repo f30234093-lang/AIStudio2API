@@ -651,16 +651,31 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptHelp':
     "Ajouté à l'instruction système de chaque requête vers ce modèle : Avant le place devant le prompt système du client, Après derrière, et il est utilisé seul si le client n'en envoie pas. Les variantes -search et -build sans entrée propre utilisent celle-ci. Enregistrer un texte vide supprime l'entrée",
   'models.systemPromptReplaceHelp':
-    "Ignore le prompt système envoyé par le client et n'utilise que ce texte ; avec un texte vide, les requêtes n'ont pas de prompt système",
+    "Recherche et remplace dans le prompt système du client, règle par règle dans l'ordre. Les règles Regex utilisent la syntaxe Go RE2 ; dans le remplacement, $1 et ${name} désignent les groupes capturés et $$ un $ littéral. Les règles Texte cherchent le texte tel quel. Les règles s'appliquent au prompt système après que le service a retiré les phrases d'identité du client. Pour tout remplacer, utilisez (?s)^.*$, qui écrit aussi le texte quand le client n'envoie rien ; si le résultat est vide, les requêtes n'ont pas de prompt système. Le serveur vérifie les regex à l'enregistrement",
   'models.systemPromptAssistantHelp':
-    "L'assistant Build répond à ce modèle avec son propre prompt système ; ce texte est ajouté aux instructions personnalisées de l'assistant après les notes d'outils du service, et Remplacer ne remplace que le prompt système du client",
+    "L'assistant Build répond à ce modèle avec son propre prompt système ; ce texte est ajouté aux instructions personnalisées de l'assistant après les notes d'outils du service, et les règles Remplacer ne réécrivent que le prompt système du client",
   'models.systemPromptInherited': "Utilise actuellement l'entrée de {key}",
   'models.systemPromptClear': "Supprimer l'entrée",
+  'models.systemPromptRuleType': 'Type de correspondance',
+  'models.systemPromptRuleRegex': 'Regex',
+  'models.systemPromptRuleLiteral': 'Texte',
+  'models.systemPromptRuleUp': 'Monter',
+  'models.systemPromptRuleDown': 'Descendre',
+  'models.systemPromptRuleRemove': 'Supprimer la règle',
+  'models.systemPromptRulePattern': 'Rechercher',
+  'models.systemPromptRulePatternPlaceholder': 'Regex à rechercher, ex. (?i)you are (\\w+)',
+  'models.systemPromptRuleLiteralPlaceholder': 'Texte à rechercher, tel quel',
+  'models.systemPromptRuleReplacement': 'Remplacer par',
+  'models.systemPromptRuleReplacementPlaceholder':
+    'Texte de remplacement ; vide pour supprimer les correspondances',
+  'models.systemPromptRuleAdd': 'Ajouter une règle',
+  'models.systemPromptRuleIncomplete':
+    'Une règle a un remplacement mais rien à rechercher ; remplissez Rechercher pour enregistrer',
   'models.systemPromptSaved': 'Prompt système enregistré et appliqué',
   'models.systemPromptCleared': 'Prompt système supprimé et appliqué',
   'settings.modelSystemPrompts': 'Prompts système des modèles',
   'settings.modelSystemPromptsHelp':
-    'Objet JSON indexé par ID de modèle ou par motif avec *, chaque valeur {"mode": "prepend", "text": "…"} avec mode prepend, append ou replace ; modifiable aussi dans les détails du modèle',
+    'Objet JSON indexé par ID de modèle ou par motif avec *. Avant et Après s\'écrivent {"mode": "append", "text": "…"} (mode facultatif pour prepend) ; Remplacer s\'écrit {"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}, avec "literal": true pour les règles texte. Modifiable aussi dans les détails du modèle',
   'settings.modelSystemPromptsInvalid':
     'Valeur non valide : un objet JSON est requis et mode doit être prepend, append ou replace',
   'settings.activeValue': 'Valeur active',

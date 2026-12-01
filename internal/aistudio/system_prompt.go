@@ -1,6 +1,7 @@
 package aistudio
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -13,17 +14,48 @@ const (
 	SystemPromptPrepend SystemPromptMode = "prepend"
 	// SystemPromptAppend 把配置的文字放在客户端系统提示之后
 	SystemPromptAppend SystemPromptMode = "append"
-	// SystemPromptReplace 丢掉客户端系统提示，只用配置的文字
+	// SystemPromptReplace 按配置的规则依次查找替换客户端系统提示
 	SystemPromptReplace SystemPromptMode = "replace"
 )
 
 // systemPromptSeparator 是配置的文字与客户端系统提示之间的空行，系统指令各段按 SystemText 直接连接
 const systemPromptSeparator = "\n\n"
 
-// SystemPrompt 是一个模型 ID 或通配项配置的系统提示词，零值不改动系统指令
+// SystemPrompt 是一个模型 ID 或通配项配置的系统提示词，零值不改动系统指令；前置与后置使用 Text，替换使用 Rules
 type SystemPrompt struct {
-	Mode SystemPromptMode
-	Text string
+	Mode  SystemPromptMode
+	Text  string
+	Rules []SystemPromptRule
+}
+
+// SystemPromptRule 是替换方式下的一条查找替换规则：正则规则按 Go RE2 匹配，替换内容中的 $1、${name} 引用捕获组；纯文本规则按原样查找
+type SystemPromptRule struct {
+	// pattern 是规则查找的正则表达式或纯文本
+	pattern string
+	// re 是编译后的正则，纯文本规则为 nil
+	re          *regexp.Regexp
+	replacement string
+}
+
+// NewSystemPromptRule 建立一条查找替换规则，literal 为真时 pattern 按纯文本查找，否则按 Go RE2 正则编译
+func NewSystemPromptRule(pattern, replacement string, literal bool) (SystemPromptRule, error) {
+	rule := SystemPromptRule{pattern: pattern, replacement: replacement}
+	if !literal {
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return SystemPromptRule{}, err
+		}
+		rule.re = re
+	}
+	return rule, nil
+}
+
+// replace 替换 text 中所有不重叠的匹配，正则规则展开替换内容中的捕获组引用
+func (rule SystemPromptRule) replace(text string) string {
+	if rule.re != nil {
+		return rule.re.ReplaceAllString(text, rule.replacement)
+	}
+	return strings.ReplaceAll(text, rule.pattern, rule.replacement)
 }
 
 // SystemPrompts 是按模型 ID 或通配项查找的系统提示词，零值表示没有配置
@@ -119,13 +151,10 @@ func wildcardMatch(pattern, value string) bool {
 	return true
 }
 
-// apply 按模式把配置的文字并入已按 clientSystem 改写的系统指令：前置与后置时作为单独一段，与客户端系统提示隔一个空行；替换时只留配置的文字，文字为空时没有系统指令
+// apply 按模式把配置并入已按 clientSystem 改写的系统指令：前置与后置时配置的文字作为单独一段，与客户端系统提示隔一个空行；替换时按规则改写客户端系统提示
 func (prompt SystemPrompt) apply(system []string) []string {
 	if prompt.Mode == SystemPromptReplace {
-		if prompt.Text == "" {
-			return nil
-		}
-		return []string{prompt.Text}
+		return prompt.replace(system)
 	}
 	switch {
 	case prompt.Text == "":
@@ -136,6 +165,23 @@ func (prompt SystemPrompt) apply(system []string) []string {
 		return append(slices.Clip(system), systemPromptSeparator+prompt.Text)
 	default:
 		return append([]string{prompt.Text + systemPromptSeparator}, system...)
+	}
+}
+
+// replace 在客户端系统提示全文上依次套用各条规则：没有改动时原样返回各段，改动后合成一段，结果为空时没有系统指令；客户端没有系统提示时规则对空文本匹配，如 (?s)^.*$ 也能写入系统指令
+func (prompt SystemPrompt) replace(system []string) []string {
+	original := SystemText(system)
+	text := original
+	for _, rule := range prompt.Rules {
+		text = rule.replace(text)
+	}
+	switch {
+	case text == original:
+		return system
+	case text == "":
+		return nil
+	default:
+		return []string{text}
 	}
 }
 

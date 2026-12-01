@@ -619,16 +619,29 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptHelp':
     '併入傳給該模型的每個請求的系統指令：前置放在用戶端系統提示之前，後置放在之後，用戶端沒有系統提示時單獨使用；-search 與 -build 型號沒有自己的設定時沿用這裡的設定。文字為空時儲存即刪除設定',
   'models.systemPromptReplaceHelp':
-    '捨棄用戶端傳來的系統提示，只用這裡的文字；文字為空時請求不帶系統提示',
+    '按順序逐條在用戶端系統提示中尋找並取代：正規表示式使用 Go RE2 語法，取代內容中 $1、${name} 引用擷取群組，$$ 表示 $；文字按原樣尋找。規則作用於服務刪去用戶端身分句之後的系統提示，整段取代寫 (?s)^.*$，用戶端沒有系統提示時也會寫入；取代後為空時請求不帶系統提示。正規表示式在儲存時由服務端校驗',
   'models.systemPromptAssistantHelp':
-    '此型號由 Build 助手帶著它自己的系統提示詞回答，這裡的文字寫進助手的自訂指令，排在服務的工具說明之後；取代只取代用戶端系統提示',
+    '此型號由 Build 助手帶著它自己的系統提示詞回答，這裡的文字寫進助手的自訂指令，排在服務的工具說明之後；取代規則只改寫用戶端系統提示',
   'models.systemPromptInherited': '目前沿用 {key} 的設定',
   'models.systemPromptClear': '刪除設定',
+  'models.systemPromptRuleType': '比對方式',
+  'models.systemPromptRuleRegex': '正規',
+  'models.systemPromptRuleLiteral': '文字',
+  'models.systemPromptRuleUp': '上移',
+  'models.systemPromptRuleDown': '下移',
+  'models.systemPromptRuleRemove': '刪除規則',
+  'models.systemPromptRulePattern': '尋找',
+  'models.systemPromptRulePatternPlaceholder': '尋找的正規表示式，如 (?i)you are (\\w+)',
+  'models.systemPromptRuleLiteralPlaceholder': '尋找的文字，按原樣比對',
+  'models.systemPromptRuleReplacement': '取代為',
+  'models.systemPromptRuleReplacementPlaceholder': '取代為的文字，留空即刪除比對內容',
+  'models.systemPromptRuleAdd': '新增規則',
+  'models.systemPromptRuleIncomplete': '有規則只寫了取代內容，填寫尋找內容後才能儲存',
   'models.systemPromptSaved': '系統提示詞已儲存，立即生效',
   'models.systemPromptCleared': '系統提示詞已刪除，立即生效',
   'settings.modelSystemPrompts': '模型系統提示詞',
   'settings.modelSystemPromptsHelp':
-    'JSON 物件，鍵為模型 ID 或含 * 的萬用項，值寫成 {"mode": "prepend", "text": "…"}，mode 可為 prepend、append 或 replace；也可在模型詳情中編輯',
+    'JSON 物件，鍵為模型 ID 或含 * 的萬用項；前置與後置寫成 {"mode": "append", "text": "…"}（前置可省略 mode），取代寫成 {"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}，純文字規則加 "literal": true；也可在模型詳情中編輯',
   'settings.modelSystemPromptsInvalid':
     '不是有效的設定：需要 JSON 物件，mode 只能是 prepend、append 或 replace',
   'settings.activeValue': '目前生效',

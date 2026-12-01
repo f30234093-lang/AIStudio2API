@@ -158,7 +158,7 @@ func TestAdminConfigModelSystemPrompts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompts := `{"gemini-4-pro":{"mode":"append","text":"第一行\n第二行"}}`
+	prompts := `{"gemini-4-flash":{"mode":"replace","rules":[{"pattern":"(?i)claude (\\w+)","replacement":"Gemini $1"},{"pattern":"(tabs)","replacement":"spaces","literal":true}]},"gemini-4-pro":{"mode":"append","text":"第一行\n第二行"}}`
 	value.ModelSystemPrompts = prompts
 	if value, err = admin.UpdateRuntimeConfig(ctx, value); err != nil || value.ModelSystemPrompts != prompts {
 		t.Fatalf("value.ModelSystemPrompts = %q, err = %v", value.ModelSystemPrompts, err)
@@ -167,12 +167,21 @@ func TestAdminConfigModelSystemPrompts(t *testing.T) {
 	if err != nil || saved.ModelSystemPrompts != prompts {
 		t.Fatalf("saved.ModelSystemPrompts = %q, err = %v", saved.ModelSystemPrompts, err)
 	}
-	prompt, ok := modelSystemPrompts(saved.ModelSystemPrompts).Lookup("gemini-4-pro-build", false)
-	if !ok || prompt != (aistudio.SystemPrompt{Mode: aistudio.SystemPromptAppend, Text: "第一行\n第二行"}) {
+	table := modelSystemPrompts(saved.ModelSystemPrompts)
+	prompt, ok := table.Lookup("gemini-4-pro-build", false)
+	if !ok || prompt.Mode != aistudio.SystemPromptAppend || prompt.Text != "第一行\n第二行" || len(prompt.Rules) != 0 {
 		t.Fatalf("prompt = %+v, ok = %v", prompt, ok)
 	}
-	value.ModelSystemPrompts = `{"gemini-4-pro":{"mode":"insert"}}`
-	if _, err := admin.UpdateRuntimeConfig(ctx, value); err == nil {
-		t.Fatal("mode 无效时应拒绝保存")
+	if prompt, ok = table.Lookup("gemini-4-flash", false); !ok || prompt.Mode != aistudio.SystemPromptReplace || len(prompt.Rules) != 2 {
+		t.Fatalf("replace prompt = %+v, ok = %v", prompt, ok)
+	}
+	for _, invalid := range []string{
+		`{"gemini-4-pro":{"mode":"insert"}}`,
+		`{"gemini-4-pro":{"mode":"replace","rules":[{"pattern":"(unclosed","replacement":""}]}}`,
+	} {
+		value.ModelSystemPrompts = invalid
+		if _, err := admin.UpdateRuntimeConfig(ctx, value); err == nil {
+			t.Fatalf("%s 应拒绝保存", invalid)
+		}
 	}
 }

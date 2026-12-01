@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -839,22 +840,40 @@ func ParseModelAccounts(value string) (map[string][]string, error) {
 	return accounts, nil
 }
 
-// ModelSystemPrompt 是 MODEL_SYSTEM_PROMPTS 中一个模型 ID 或通配项的系统提示词与合并方式
+// ModelSystemPrompt 是 MODEL_SYSTEM_PROMPTS 中一个模型 ID 或通配项的合并方式与配置：前置与后置使用 Text，替换使用 Rules
 type ModelSystemPrompt struct {
-	Mode string `json:"mode,omitempty"`
-	Text string `json:"text"`
+	Mode  string                  `json:"mode,omitempty"`
+	Text  string                  `json:"text,omitempty"`
+	Rules []ModelSystemPromptRule `json:"rules,omitempty"`
+}
+
+// ModelSystemPromptRule 是替换方式下的一条查找替换规则：Literal 为假时 Pattern 是 Go RE2 正则，Replacement 中的 $1、${name} 引用捕获组；为真时按纯文本查找
+type ModelSystemPromptRule struct {
+	Pattern     string `json:"pattern"`
+	Replacement string `json:"replacement"`
+	Literal     bool   `json:"literal,omitempty"`
+}
+
+// modelSystemPromptEntry 是 MODEL_SYSTEM_PROMPTS 中一项的原始写法，Text 为 nil 表示没写 text
+type modelSystemPromptEntry struct {
+	Mode  string                  `json:"mode"`
+	Text  *string                 `json:"text"`
+	Rules []ModelSystemPromptRule `json:"rules"`
 }
 
 // SystemPromptModes 是 MODEL_SYSTEM_PROMPTS 的合并方式，第一项为省略 mode 时的默认值
 var SystemPromptModes = []string{"prepend", "append", "replace"}
 
+// WholeSystemPromptPattern 是匹配整段系统提示的正则，旧版写 text 的替换方式按它改写为一条规则
+const WholeSystemPromptPattern = `(?s)^.*$`
+
 // maxModelSystemPrompts 是 MODEL_SYSTEM_PROMPTS 的字节数上限，写入 .env 后的一行不超过 envLineLimit
 const maxModelSystemPrompts = 1 << 20
 
 // errModelSystemPrompts 是 MODEL_SYSTEM_PROMPTS 不是所需 JSON 对象时的原因
-var errModelSystemPrompts = errors.New("MODEL_SYSTEM_PROMPTS 必须是以模型 ID 为键、值含 mode 与 text 的 JSON 对象")
+var errModelSystemPrompts = errors.New("MODEL_SYSTEM_PROMPTS 必须是以模型 ID 为键、值含 mode 与 text 或 rules 的 JSON 对象")
 
-// ParseModelSystemPrompts 解析 JSON 对象形式的 MODEL_SYSTEM_PROMPTS：键为模型 ID 或含 * 的通配项，去掉首尾空白与 models/ 前缀后不能为空或重复；值的 mode 为 prepend、append 或 replace，省略时为 prepend，text 去掉首尾空白
+// ParseModelSystemPrompts 解析 JSON 对象形式的 MODEL_SYSTEM_PROMPTS：键为模型 ID 或含 * 的通配项，去掉首尾空白与 models/ 前缀后不能为空或重复；值的 mode 为 prepend、append 或 replace，省略时为 prepend。前置与后置使用 text，去掉首尾空白，不能写 rules；替换使用按顺序套用的 rules，每条的 pattern 不能为空，正则须能编译，pattern 与 replacement 原样保留；替换方式写 text 或不写 rules 时是旧版的整段替换，改写为一条以 WholeSystemPromptPattern 替换为该文字的规则
 func ParseModelSystemPrompts(value string) (map[string]ModelSystemPrompt, error) {
 	prompts := make(map[string]ModelSystemPrompt)
 	if strings.TrimSpace(value) == "" {
@@ -873,8 +892,8 @@ func ParseModelSystemPrompts(value string) (map[string]ModelSystemPrompt, error)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", errModelSystemPrompts, err)
 		}
-		var prompt ModelSystemPrompt
-		if err := decoder.Decode(&prompt); err != nil {
+		var entry modelSystemPromptEntry
+		if err := decoder.Decode(&entry); err != nil {
 			return nil, fmt.Errorf("%w: %v", errModelSystemPrompts, err)
 		}
 		model := strings.TrimPrefix(strings.TrimSpace(token.(string)), "models/")
@@ -884,11 +903,11 @@ func ParseModelSystemPrompts(value string) (map[string]ModelSystemPrompt, error)
 		if _, exists := prompts[model]; exists {
 			return nil, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 重复", model)
 		}
-		mode := cmp.Or(lowerTrim(prompt.Mode), SystemPromptModes[0])
-		if !slices.Contains(SystemPromptModes, mode) {
-			return nil, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 的 mode 必须是 prepend、append 或 replace", model)
+		prompt, err := modelSystemPrompt(model, entry)
+		if err != nil {
+			return nil, err
 		}
-		prompts[model] = ModelSystemPrompt{Mode: mode, Text: strings.TrimSpace(prompt.Text)}
+		prompts[model] = prompt
 	}
 	if _, err := decoder.Token(); err != nil {
 		return nil, fmt.Errorf("%w: %v", errModelSystemPrompts, err)
@@ -897,6 +916,42 @@ func ParseModelSystemPrompts(value string) (map[string]ModelSystemPrompt, error)
 		return nil, errModelSystemPrompts
 	}
 	return prompts, nil
+}
+
+// modelSystemPrompt 校验 MODEL_SYSTEM_PROMPTS 中模型 model 的一项并返回规范后的配置
+func modelSystemPrompt(model string, entry modelSystemPromptEntry) (ModelSystemPrompt, error) {
+	mode := cmp.Or(lowerTrim(entry.Mode), SystemPromptModes[0])
+	if !slices.Contains(SystemPromptModes, mode) {
+		return ModelSystemPrompt{}, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 的 mode 必须是 prepend、append 或 replace", model)
+	}
+	text := ""
+	if entry.Text != nil {
+		text = strings.TrimSpace(*entry.Text)
+	}
+	if mode != "replace" {
+		if len(entry.Rules) > 0 {
+			return ModelSystemPrompt{}, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 只有 replace 方式可以写 rules", model)
+		}
+		return ModelSystemPrompt{Mode: mode, Text: text}, nil
+	}
+	if entry.Text != nil && len(entry.Rules) > 0 {
+		return ModelSystemPrompt{}, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 的 replace 方式不能同时写 text 与 rules", model)
+	}
+	if len(entry.Rules) == 0 {
+		return ModelSystemPrompt{Mode: mode, Rules: []ModelSystemPromptRule{{Pattern: WholeSystemPromptPattern, Replacement: strings.ReplaceAll(text, "$", "$$")}}}, nil
+	}
+	for index, rule := range entry.Rules {
+		if rule.Pattern == "" {
+			return ModelSystemPrompt{}, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 的第 %d 条规则 pattern 不能为空", model, index+1)
+		}
+		if rule.Literal {
+			continue
+		}
+		if _, err := regexp.Compile(rule.Pattern); err != nil {
+			return ModelSystemPrompt{}, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 的第 %d 条规则不是有效的正则表达式: %v", model, index+1, err)
+		}
+	}
+	return ModelSystemPrompt{Mode: mode, Rules: entry.Rules}, nil
 }
 
 // accountIDs 返回以 | 分隔、去掉空白的各个账户 ID
