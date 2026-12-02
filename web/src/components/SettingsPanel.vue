@@ -9,7 +9,6 @@ import { desktopPlatform, keepPage, sendDesktop } from '@/desktop'
 import { channelLabelKey, useI18n, type TranslationKey } from '@/i18n'
 import type { IconName } from '@/icons'
 import { maskedProxy } from '@/proxy'
-import { parseSystemPrompts } from '@/systemPrompts'
 import type { Account, FirstEventLatency, Model, ServiceConfig, UpstreamChannel } from '@/types'
 import { useQueryParam } from '@/url'
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui'
@@ -22,6 +21,7 @@ import ModelAccountRows from './ModelAccountRows.vue'
 import PairRows from './PairRows.vue'
 import PathList from './PathList.vue'
 import SettingRow from './SettingRow.vue'
+import SystemPromptEntries from './SystemPromptEntries.vue'
 import UiIcon from './UiIcon.vue'
 import UiSelect from './UiSelect.vue'
 import UiSwitch from './UiSwitch.vue'
@@ -428,11 +428,6 @@ async function focusKeyInput(): Promise<void> {
   input?.scrollIntoView({ block: 'center' })
   input?.focus({ preventScroll: true })
 }
-
-// systemPromptsInvalid 表示表单中的模型系统提示词不是服务端接受的 JSON 对象
-const systemPromptsInvalid = computed(
-  () => parseSystemPrompts(form.model_system_prompts ?? '') === null,
-)
 
 // sillyTavernKeys 是 For SillyTavern 各项生效的 API key，只保留仍在密钥列表中的 key，为空时对全部 key 生效
 const sillyTavernKeys = computed(() =>
@@ -1394,25 +1389,21 @@ async function saveConfig(): Promise<void> {
             </SettingRow>
             <SettingRow
               :label="t('settings.modelSystemPrompts')"
-              control-id="setting-model-system-prompts"
-              wide
+              group-id="setting-model-system-prompts"
+              stacked
               :description="t('settings.modelSystemPromptsHelp')"
               effect="immediate"
               :changed="changedFields.has('model_system_prompts')"
               :env="environmentKey('model_system_prompts')"
             >
-              <textarea
-                id="setting-model-system-prompts"
-                v-model.trim="form.model_system_prompts"
-                :class="[inputClass, 'resize-y font-mono text-xs']"
-                :aria-invalid="systemPromptsInvalid"
-                placeholder='{"gemini-4-*": {"mode": "prepend", "text": "…"}}'
-                rows="6"
-                spellcheck="false"
+              <SystemPromptEntries
+                role="group"
+                aria-labelledby="setting-model-system-prompts-label"
+                :value="form.model_system_prompts"
+                :models="modelIDs"
+                :locked="environmentKey('model_system_prompts') !== undefined"
+                @change="form.model_system_prompts = $event"
               />
-              <p v-if="systemPromptsInvalid" class="mt-1 text-xs text-red-300">
-                {{ t('settings.modelSystemPromptsInvalid') }}
-              </p>
             </SettingRow>
             <SettingRow
               :label="t('settings.nonstreamKeepalive')"

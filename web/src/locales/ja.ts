@@ -641,7 +641,8 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptPrepend': '前に追加',
   'models.systemPromptAppend': '後に追加',
   'models.systemPromptReplace': '置き換え',
-  'models.systemPromptPlaceholder': 'モデルの役割、プロジェクトのルールなど',
+  'models.systemPromptPlaceholder':
+    'モデルの役割、プロジェクトのルールなど。.md ファイルをドロップできます',
   'models.systemPromptHelp':
     'このモデルへのすべてのリクエストのシステム指示に加えます。前に追加はクライアントのシステムプロンプトの前、後に追加は後に置き、クライアントがシステムプロンプトを送らないときは単独で使います。自身の設定がない -search と -build の型番はこの設定を使います。テキストを空にして保存すると設定を削除します',
   'models.systemPromptReplaceHelp':
@@ -661,17 +662,40 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptRuleLiteralPlaceholder': '検索するテキスト。そのまま一致させます',
   'models.systemPromptRuleReplacement': '置換後',
   'models.systemPromptRuleReplacementPlaceholder':
-    '置換後のテキスト。空にすると一致した部分を削除します',
+    '置換後のテキスト。.md ファイルをドロップできます。空にすると一致した部分を削除します',
   'models.systemPromptRuleAdd': 'ルールを追加',
   'models.systemPromptRuleIncomplete':
     '置換内容だけのルールがあります。検索を入力すると保存できます',
+  'models.systemPromptText': 'テキスト',
+  'models.systemPromptFile': 'ファイルから入力',
+  'models.systemPromptFileFilled': '{name} を入力しました',
+  'models.systemPromptFileEscaped': '{name} を入力しました。$ は $$ と書かれ、$ のまま送信されます',
+  'models.systemPromptFileTooLarge': '{name} は 1 MiB を超えるため入力しませんでした',
+  'models.systemPromptFileInvalid': '{name} を読み取れません。UTF-8 のテキストファイルが必要です',
+  'models.systemPromptRuleWhole': '全体に一致',
+  'models.systemPromptRuleWholeHelp':
+    'システムプロンプト全体に一致する正規表現を入力し、置換内容で全文を置き換えます',
   'models.systemPromptSaved': 'システムプロンプトを保存し、すぐに反映しました',
   'models.systemPromptCleared': 'システムプロンプトを削除し、すぐに反映しました',
   'settings.modelSystemPrompts': 'モデルのシステムプロンプト',
   'settings.modelSystemPromptsHelp':
-    'モデル ID または * を含むパターンをキーとする JSON オブジェクト。前に追加と後に追加は {"mode": "append", "text": "…"}（前に追加は mode を省略可）、置き換えは {"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]} と書き、テキストのルールには "literal": true を加えます。モデル詳細でも編集できます',
+    'モデル ID または * を含むパターンごとに設定します。前に追加と後に追加はテキスト、置き換えは検索と置換のルールを書き、テキストと置換内容は .md ファイルから入力できます。各モデルに使われる設定は 1 つで、完全一致の ID、次に最も具体的なパターンの順です。個別のモデルはモデル詳細でも編集できます',
   'settings.modelSystemPromptsInvalid':
     '有効な値ではありません。JSON オブジェクトが必要で、mode は prepend、append、replace のいずれかです',
+  'settings.systemPromptKey': 'モデル ID またはパターン',
+  'settings.systemPromptKeyPlaceholder': 'モデル ID または * を含むパターン。例: gemini-*',
+  'settings.systemPromptKeyTaken': '{key} の設定は既にあります',
+  'settings.systemPromptAllModels': 'すべてのモデル',
+  'settings.systemPromptAdd': '追加',
+  'settings.systemPromptRuleCount': 'ルール {count} 件',
+  'settings.systemPromptUnfinished': 'ルールの入力が終わっていません',
+  'settings.systemPromptNoRules': 'ルールがありません。追加すると保存できます',
+  'settings.systemPromptEmptyText':
+    'テキストが空です。一致するモデルには設定したシステムプロンプトが付かず、他のパターンも使われません',
+  'settings.systemPromptOneEntry':
+    '各モデルに使われる設定は 1 つだけで、重ねては使われません。完全一致の ID、次に最も具体的なパターンの順です',
+  'settings.systemPromptEditJSON': 'JSON を編集',
+  'settings.systemPromptEditEntries': '項目ごとの編集に戻る',
   'settings.activeValue': '適用中の値',
   'settings.previewFallback':
     '{configured} は使用中または利用できないため、プレビューは {active} で待ち受けています',

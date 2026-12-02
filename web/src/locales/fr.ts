@@ -647,7 +647,8 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptPrepend': 'Avant',
   'models.systemPromptAppend': 'Après',
   'models.systemPromptReplace': 'Remplacer',
-  'models.systemPromptPlaceholder': 'Rôle du modèle, règles du projet, etc.',
+  'models.systemPromptPlaceholder':
+    'Rôle du modèle, règles du projet, etc. ; déposez un fichier .md ici',
   'models.systemPromptHelp':
     "Ajouté à l'instruction système de chaque requête vers ce modèle : Avant le place devant le prompt système du client, Après derrière, et il est utilisé seul si le client n'en envoie pas. Les variantes -search et -build sans entrée propre utilisent celle-ci. Enregistrer un texte vide supprime l'entrée",
   'models.systemPromptReplaceHelp':
@@ -667,17 +668,40 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptRuleLiteralPlaceholder': 'Texte à rechercher, tel quel',
   'models.systemPromptRuleReplacement': 'Remplacer par',
   'models.systemPromptRuleReplacementPlaceholder':
-    'Texte de remplacement ; vide pour supprimer les correspondances',
+    'Texte de remplacement, ou déposez un fichier .md ici ; vide pour supprimer les correspondances',
   'models.systemPromptRuleAdd': 'Ajouter une règle',
   'models.systemPromptRuleIncomplete':
     'Une règle a un remplacement mais rien à rechercher ; remplissez Rechercher pour enregistrer',
+  'models.systemPromptText': 'Texte',
+  'models.systemPromptFile': 'Remplir depuis un fichier',
+  'models.systemPromptFileFilled': 'Rempli depuis {name}',
+  'models.systemPromptFileEscaped': 'Rempli depuis {name} ; $ est écrit $$ et envoyé tel quel',
+  'models.systemPromptFileTooLarge': '{name} dépasse 1 Mio et n’a pas été utilisé',
+  'models.systemPromptFileInvalid': 'Impossible de lire {name} ; il faut un fichier texte UTF-8',
+  'models.systemPromptRuleWhole': 'Tout rechercher',
+  'models.systemPromptRuleWholeHelp':
+    'Insère une regex qui correspond à tout le prompt système, remplacé alors en entier',
   'models.systemPromptSaved': 'Prompt système enregistré et appliqué',
   'models.systemPromptCleared': 'Prompt système supprimé et appliqué',
   'settings.modelSystemPrompts': 'Prompts système des modèles',
   'settings.modelSystemPromptsHelp':
-    'Objet JSON indexé par ID de modèle ou par motif avec *. Avant et Après s\'écrivent {"mode": "append", "text": "…"} (mode facultatif pour prepend) ; Remplacer s\'écrit {"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}, avec "literal": true pour les règles texte. Modifiable aussi dans les détails du modèle',
+    'Entrées par ID de modèle ou motif avec *. Avant et Après prennent un texte, Remplacer prend des règles de recherche et remplacement ; textes et remplacements peuvent venir de fichiers .md. Chaque modèle utilise une seule entrée : l’ID exact d’abord, puis le motif le plus précis. Un modèle seul se modifie aussi dans ses détails',
   'settings.modelSystemPromptsInvalid':
     'Valeur non valide : un objet JSON est requis et mode doit être prepend, append ou replace',
+  'settings.systemPromptKey': 'ID de modèle ou motif',
+  'settings.systemPromptKeyPlaceholder': 'ID de modèle ou motif avec *, ex. gemini-*',
+  'settings.systemPromptKeyTaken': '{key} a déjà une entrée',
+  'settings.systemPromptAllModels': 'Tous les modèles',
+  'settings.systemPromptAdd': 'Ajouter',
+  'settings.systemPromptRuleCount': 'Règles : {count}',
+  'settings.systemPromptUnfinished': 'Des règles restent à remplir',
+  'settings.systemPromptNoRules': 'Aucune règle ; ajoutez-en une pour enregistrer',
+  'settings.systemPromptEmptyText':
+    'Texte vide : les modèles correspondants n’ont aucun prompt système configuré et n’utilisent plus les autres motifs',
+  'settings.systemPromptOneEntry':
+    'Chaque modèle utilise une seule entrée, jamais plusieurs : l’ID exact d’abord, puis le motif le plus précis',
+  'settings.systemPromptEditJSON': 'Modifier le JSON',
+  'settings.systemPromptEditEntries': 'Revenir aux entrées',
   'settings.activeValue': 'Valeur active',
   'settings.previewFallback':
     '{configured} est occupé ou indisponible ; l’aperçu écoute sur {active}',

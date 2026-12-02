@@ -644,7 +644,7 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptPrepend': 'Davor',
   'models.systemPromptAppend': 'Danach',
   'models.systemPromptReplace': 'Ersetzen',
-  'models.systemPromptPlaceholder': 'Modellrolle, Projektregeln usw.',
+  'models.systemPromptPlaceholder': 'Modellrolle, Projektregeln usw.; .md-Datei hier ablegen',
   'models.systemPromptHelp':
     'Wird in die Systemanweisung jeder Anfrage an dieses Modell übernommen: Davor setzt den Text vor den Systemprompt des Clients, Danach dahinter; sendet der Client keinen, wird er allein verwendet. -search- und -build-Varianten ohne eigenen Eintrag verwenden diesen. Leerer Text entfernt den Eintrag beim Speichern',
   'models.systemPromptReplaceHelp':
@@ -663,17 +663,41 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptRulePatternPlaceholder': 'Zu suchender Regex, z. B. (?i)you are (\\w+)',
   'models.systemPromptRuleLiteralPlaceholder': 'Zu suchender Text, wörtlich',
   'models.systemPromptRuleReplacement': 'Ersetzen durch',
-  'models.systemPromptRuleReplacementPlaceholder': 'Ersatztext; leer lassen, um Treffer zu löschen',
+  'models.systemPromptRuleReplacementPlaceholder':
+    'Ersatztext oder .md-Datei hier ablegen; leer lassen, um Treffer zu löschen',
   'models.systemPromptRuleAdd': 'Regel hinzufügen',
   'models.systemPromptRuleIncomplete':
     'Eine Regel hat einen Ersatz, aber nichts zu suchen; Suchen ausfüllen, um zu speichern',
+  'models.systemPromptText': 'Text',
+  'models.systemPromptFile': 'Aus Datei füllen',
+  'models.systemPromptFileFilled': 'Aus {name} gefüllt',
+  'models.systemPromptFileEscaped': 'Aus {name} gefüllt; $ steht als $$ und wird als $ gesendet',
+  'models.systemPromptFileTooLarge': '{name} ist größer als 1 MiB und wurde nicht übernommen',
+  'models.systemPromptFileInvalid': '{name} ist nicht lesbar; nötig ist eine UTF-8-Textdatei',
+  'models.systemPromptRuleWhole': 'Alles erfassen',
+  'models.systemPromptRuleWholeHelp':
+    'Fügt einen Regex ein, der den ganzen Systemprompt erfasst, sodass der Ersatz an seine Stelle tritt',
   'models.systemPromptSaved': 'Systemprompt gespeichert und aktiv',
   'models.systemPromptCleared': 'Systemprompt entfernt und aktiv',
   'settings.modelSystemPrompts': 'Systemprompts der Modelle',
   'settings.modelSystemPromptsHelp':
-    'JSON-Objekt mit Modell-IDs oder Mustern mit * als Schlüsseln. Davor und Danach werden als {"mode": "append", "text": "…"} geschrieben (mode bei prepend optional), Ersetzen als {"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}, mit "literal": true für Text-Regeln; auch in den Modelldetails bearbeitbar',
+    'Einträge nach Modell-ID oder Muster mit *. Davor und Danach enthalten Text, Ersetzen enthält Such- und Ersetzungsregeln; Texte und Ersatz lassen sich aus .md-Dateien füllen. Jedes Modell nutzt einen Eintrag: zuerst die genaue ID, dann das genaueste Muster. Einzelne Modelle lassen sich auch in den Modelldetails bearbeiten',
   'settings.modelSystemPromptsInvalid':
     'Kein gültiger Wert: Ein JSON-Objekt ist nötig, und mode muss prepend, append oder replace sein',
+  'settings.systemPromptKey': 'Modell-ID oder Muster',
+  'settings.systemPromptKeyPlaceholder': 'Modell-ID oder Muster mit *, z. B. gemini-*',
+  'settings.systemPromptKeyTaken': '{key} hat bereits einen Eintrag',
+  'settings.systemPromptAllModels': 'Alle Modelle',
+  'settings.systemPromptAdd': 'Hinzufügen',
+  'settings.systemPromptRuleCount': 'Regeln: {count}',
+  'settings.systemPromptUnfinished': 'Regeln sind noch nicht ausgefüllt',
+  'settings.systemPromptNoRules': 'Noch keine Regeln; zum Speichern eine hinzufügen',
+  'settings.systemPromptEmptyText':
+    'Leerer Text: Passende Modelle erhalten keinen konfigurierten Systemprompt und nutzen keine anderen Muster mehr',
+  'settings.systemPromptOneEntry':
+    'Jedes Modell nutzt genau einen Eintrag, nie mehrere: zuerst die genaue ID, dann das genaueste Muster',
+  'settings.systemPromptEditJSON': 'JSON bearbeiten',
+  'settings.systemPromptEditEntries': 'Zurück zu den Einträgen',
   'settings.activeValue': 'Aktiver Wert',
   'settings.previewFallback':
     '{configured} ist belegt oder nicht verfügbar; die Vorschau lauscht auf {active}',

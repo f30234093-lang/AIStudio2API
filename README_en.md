@@ -690,7 +690,7 @@ Process environment variables override the same keys in `.env`, and those settin
 | `MODEL_MAPPING` | empty | Client model names mapped to catalog models, each item `alias:model ID`, comma separated |
 | `MODEL_CHANNELS` | empty | Limit a model to one channel, each item `model ID:playground` or `model ID:build`; also selectable in model details on the Model catalog page, applied on save |
 | `MODEL_ACCOUNTS` | empty | Accounts a model may use, each item `model ID:account\|account`; models not listed can use every account. Also selectable in model details on the Model catalog page, applied on save |
-| `MODEL_SYSTEM_PROMPTS` | empty | System prompts merged into the system instruction per model: a JSON object keyed by model ID or a pattern with `*`, Prepend and Append written `{"mode": "prepend", "text": "…"}`, Replace written `{"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}`. Usually edited in model details on the Model catalog page, applied on save; format and rules in [Per-model system prompts](#per-model-system-prompts) |
+| `MODEL_SYSTEM_PROMPTS` | empty | System prompts merged into the system instruction per model: a JSON object keyed by model ID or a pattern with `*`, Prepend and Append written `{"mode": "prepend", "text": "…"}`, Replace written `{"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}`. Usually edited in Settings or in model details on the Model catalog page, applied on save; format and rules in [Per-model system prompts](#per-model-system-prompts) |
 | `HIDE_MODELS` | empty | Model IDs not shown in the API, comma-separated; they are left out of `/v1/models` and requests return an error saying the model is hidden in settings. Also switchable per model on the Model catalog page, applied on save |
 | `GENERATE_CONTENT_ACCOUNTS` | empty | Account IDs, comma-separated, that send models Google moved to the task API via GenerateContent instead; this differs from AI Studio and may trigger Google's risk controls; applied on save |
 | `BUILD_NATIVE_NONSTREAM` | `true` | With the Build channel enabled, prefer native Build unary calls for non-streaming requests; log any fallback to stream collection |
@@ -855,7 +855,9 @@ The lowercase Google email is the account directory, management UI identity, and
 
 Give a model a system prompt (model role, project rules and so on) and the service merges it into the system instruction of every request to that model, so client projects don't each need their own copy.
 
-Open a model on the Model catalog page, pick a merge mode under "System prompt", enter the text for Prepend or Append or the rules for Replace, and save; it applies right away, and requests already running are unaffected. Saving empty text or no rules removes the model's entry. The details of a `-build` model show which entry it currently uses. Patterns and entries of their own for `-search` models are edited as JSON under Settings → Models & protocols → Model system prompts. Both places save `MODEL_SYSTEM_PROMPTS` in `.env`.
+Open a model on the Model catalog page, pick a merge mode under "System prompt", enter the text for Prepend or Append or the rules for Replace, and save; it applies right away, and requests already running are unaffected. Saving empty text or no rules removes the model's entry. The details of a `-build` model show which entry it currently uses. Settings → Models & protocols → Model system prompts lists every entry; add, rename and delete them there, including patterns such as `*` and `gemini-*` and separate entries for `-search` models, or switch to editing the JSON directly. Both places save `MODEL_SYSTEM_PROMPTS` in `.env`.
+
+The text for Prepend and Append and the replacement of a rule can be filled from a `.md` or `.txt` file (UTF-8, up to 1 MiB): click "Fill from file" or drop the file on the box. This copies the file as it is at that moment; later changes to the file are not picked up. For regex rules, `$` in the file is written as `$$`, so it is still sent as `$` and never read as a capture group. To replace the whole system prompt with a `.md` file, click "Match everything" next to Find, then pick the file for "Replace with".
 
 | Merge mode | `mode` | Effect |
 | --- | --- | --- |
@@ -873,7 +875,7 @@ Matching uses the model ID the service actually calls: after `MODEL_MAPPING` and
 1. Exact IDs: a `-search` model checks `<model>-search`, then `<model>`; a `-build` model checks `<model>-build`, then `<model>`; other models check their own ID
 2. Without an exact entry, patterns: among patterns matching any ID from step 1, the one with the most characters other than `*` wins, and ties go to the key that sorts first
 
-So a variant uses its own entry when it has one and otherwise the base model's, and exact entries always win over patterns. An exact entry with empty text still matches, so `{"text": ""}` in the JSON keeps one model out of a pattern.
+So a variant uses its own entry when it has one and otherwise the base model's, and exact entries always win over patterns. An exact entry with empty text still matches, so a Prepend entry with empty text (`{"text": ""}` in the JSON) keeps one model out of a pattern.
 
 `-build` models are answered by the Build coding assistant with its own server-side system prompt, which can't be replaced. The configured text goes into the assistant's custom instructions (`CodeAssistantOffline` field 9) like a client system prompt, after the service's workspace tool rule and function call instructions, and moves into the instructions file when the custom instructions exceed 24000 bytes; Replace rules only rewrite the client system prompt. After the entry changes, the next turn of the same conversation is sent with the new text.
 
@@ -910,7 +912,7 @@ Replace has no text; it has a list of find-and-replace rules (`rules`). The rule
 - An empty or omitted `replacement` deletes the matches; `pattern` must not be empty
 - If no rule changes anything, the system prompt is sent as is; otherwise it is sent as one part, and an empty result means the request has no system prompt
 - When the client sends no system prompt, rules match against empty text: `(?s)^.*$` replaces the whole prompt with `replacement` whether or not the client sent one
-- In the console each rule can switch between Regex and Text and be reordered; the server compiles regexes on save and an invalid one returns 400 naming the rule number
+- In the console each rule can switch between Regex and Text and be reordered. Switching rewrites `$` and `$$` in the replacement so the text sent stays the same (a replacement that uses capture groups is kept as is when switched to Text). The server compiles regexes on save and an invalid one returns 400 naming the rule number
 - Older entries written `{"mode": "replace", "text": "…"}` or just `{"mode": "replace"}` still load, as one `(?s)^.*$` rule that replaces with that text (`$` in the text is kept as is), and are rewritten as `rules` when saved in the console
 
 `MODEL_SYSTEM_PROMPTS` value rules:

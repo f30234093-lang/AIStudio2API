@@ -637,7 +637,8 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptPrepend': '앞에 추가',
   'models.systemPromptAppend': '뒤에 추가',
   'models.systemPromptReplace': '대체',
-  'models.systemPromptPlaceholder': '모델 역할, 프로젝트 규칙 등',
+  'models.systemPromptPlaceholder':
+    '모델 역할, 프로젝트 규칙 등. .md 파일을 끌어다 놓을 수 있습니다',
   'models.systemPromptHelp':
     '이 모델로 가는 모든 요청의 시스템 지시에 합칩니다. 앞에 추가는 클라이언트 시스템 프롬프트 앞에, 뒤에 추가는 뒤에 두며, 클라이언트가 시스템 프롬프트를 보내지 않으면 단독으로 씁니다. 자체 설정이 없는 -search와 -build 모델은 이 설정을 따릅니다. 텍스트를 비우고 저장하면 설정이 삭제됩니다',
   'models.systemPromptReplaceHelp':
@@ -656,17 +657,41 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptRulePatternPlaceholder': '찾을 정규식, 예: (?i)you are (\\w+)',
   'models.systemPromptRuleLiteralPlaceholder': '찾을 텍스트, 그대로 일치',
   'models.systemPromptRuleReplacement': '바꿀 내용',
-  'models.systemPromptRuleReplacementPlaceholder': '바꿀 텍스트, 비우면 일치한 부분을 지웁니다',
+  'models.systemPromptRuleReplacementPlaceholder':
+    '바꿀 텍스트. .md 파일을 끌어다 놓을 수 있으며, 비우면 일치한 부분을 지웁니다',
   'models.systemPromptRuleAdd': '규칙 추가',
   'models.systemPromptRuleIncomplete':
     '바꿀 내용만 있는 규칙이 있습니다. 찾기를 채워야 저장할 수 있습니다',
+  'models.systemPromptText': '텍스트',
+  'models.systemPromptFile': '파일에서 채우기',
+  'models.systemPromptFileFilled': '{name} 채움',
+  'models.systemPromptFileEscaped': '{name} 채움. $는 $$로 적히고 $ 그대로 전송됩니다',
+  'models.systemPromptFileTooLarge': '{name}이(가) 1 MiB를 넘어 채우지 않았습니다',
+  'models.systemPromptFileInvalid': '{name}을(를) 읽을 수 없습니다. UTF-8 텍스트 파일이어야 합니다',
+  'models.systemPromptRuleWhole': '전체 일치',
+  'models.systemPromptRuleWholeHelp':
+    '시스템 프롬프트 전체와 일치하는 정규식을 채워 바꿀 내용으로 전문을 대체합니다',
   'models.systemPromptSaved': '시스템 프롬프트를 저장했고 바로 적용됩니다',
   'models.systemPromptCleared': '시스템 프롬프트를 삭제했고 바로 적용됩니다',
   'settings.modelSystemPrompts': '모델 시스템 프롬프트',
   'settings.modelSystemPromptsHelp':
-    '모델 ID 또는 *가 들어간 패턴을 키로 하는 JSON 객체입니다. 앞에 추가와 뒤에 추가는 {"mode": "append", "text": "…"}(앞에 추가는 mode 생략 가능), 대체는 {"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}로 쓰고 텍스트 규칙에는 "literal": true를 더합니다. 모델 상세에서도 편집할 수 있습니다',
+    '모델 ID 또는 *가 들어간 패턴별로 설정합니다. 앞에 추가와 뒤에 추가는 텍스트를, 대체는 찾아 바꾸기 규칙을 쓰며 텍스트와 바꿀 내용은 .md 파일에서 채울 수 있습니다. 모델마다 설정 하나만 쓰이며 정확한 ID, 그다음 가장 구체적인 패턴 순입니다. 개별 모델은 모델 상세에서도 편집할 수 있습니다',
   'settings.modelSystemPromptsInvalid':
     '올바른 값이 아닙니다. JSON 객체여야 하며 mode는 prepend, append 또는 replace여야 합니다',
+  'settings.systemPromptKey': '모델 ID 또는 패턴',
+  'settings.systemPromptKeyPlaceholder': '모델 ID 또는 *가 들어간 패턴, 예: gemini-*',
+  'settings.systemPromptKeyTaken': '{key} 설정이 이미 있습니다',
+  'settings.systemPromptAllModels': '모든 모델',
+  'settings.systemPromptAdd': '추가',
+  'settings.systemPromptRuleCount': '규칙 {count}개',
+  'settings.systemPromptUnfinished': '규칙을 아직 다 채우지 않았습니다',
+  'settings.systemPromptNoRules': '규칙이 없습니다. 추가해야 저장할 수 있습니다',
+  'settings.systemPromptEmptyText':
+    '텍스트가 비어 있습니다. 일치하는 모델에는 설정한 시스템 프롬프트가 붙지 않고 다른 패턴도 쓰이지 않습니다',
+  'settings.systemPromptOneEntry':
+    '모델마다 설정 하나만 쓰이며 겹쳐 쓰이지 않습니다. 정확한 ID, 그다음 가장 구체적인 패턴 순입니다',
+  'settings.systemPromptEditJSON': 'JSON 편집',
+  'settings.systemPromptEditEntries': '항목별 편집으로 돌아가기',
   'settings.activeValue': '현재 적용 값',
   'settings.previewFallback':
     '{configured} 주소가 사용 중이거나 사용할 수 없어 미리보기가 {active} 주소로 실행 중입니다',

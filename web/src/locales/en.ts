@@ -638,7 +638,7 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptPrepend': 'Prepend',
   'models.systemPromptAppend': 'Append',
   'models.systemPromptReplace': 'Replace',
-  'models.systemPromptPlaceholder': 'Model role, project rules and so on',
+  'models.systemPromptPlaceholder': 'Model role, project rules and so on; drop a .md file here',
   'models.systemPromptHelp':
     'Merged into the system instruction of every request to this model: Prepend puts it before the client system prompt, Append after it, and it is used alone when the client sends none. -search and -build variants without their own entry use this one. Saving empty text removes the entry',
   'models.systemPromptReplaceHelp':
@@ -658,17 +658,40 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptRuleLiteralPlaceholder': 'Text to find, matched as written',
   'models.systemPromptRuleReplacement': 'Replace with',
   'models.systemPromptRuleReplacementPlaceholder':
-    'Replacement text; leave empty to delete matches',
+    'Replacement text, or drop a .md file here; leave empty to delete matches',
   'models.systemPromptRuleAdd': 'Add rule',
   'models.systemPromptRuleIncomplete':
     'A rule has a replacement but nothing to find; fill in Find to save',
+  'models.systemPromptText': 'Text',
+  'models.systemPromptFile': 'Fill from file',
+  'models.systemPromptFileFilled': 'Filled from {name}',
+  'models.systemPromptFileEscaped': 'Filled from {name}; $ is written $$ and sent as $',
+  'models.systemPromptFileTooLarge': '{name} is over 1 MiB and was not used',
+  'models.systemPromptFileInvalid': 'Cannot read {name}; it must be a UTF-8 text file',
+  'models.systemPromptRuleWhole': 'Match everything',
+  'models.systemPromptRuleWholeHelp':
+    'Fills in a regex that matches the whole system prompt, so the replacement takes its place',
   'models.systemPromptSaved': 'System prompt saved and in effect',
   'models.systemPromptCleared': 'System prompt removed and in effect',
   'settings.modelSystemPrompts': 'Model system prompts',
   'settings.modelSystemPromptsHelp':
-    'JSON object keyed by model ID or a pattern with *. Prepend and Append are written {"mode": "append", "text": "…"} (mode can be left out for prepend); Replace is written {"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}, adding "literal": true for text rules. Also editable in model details',
+    'Entries by model ID or a pattern with *. Prepend and Append take text, Replace takes find-and-replace rules; text and replacements can be filled from .md files. Each model uses one entry: an exact ID first, then the most specific pattern. Single models can also be edited in model details',
   'settings.modelSystemPromptsInvalid':
     'Not a valid value: needs a JSON object, and mode must be prepend, append or replace',
+  'settings.systemPromptKey': 'Model ID or pattern',
+  'settings.systemPromptKeyPlaceholder': 'Model ID or a pattern with *, e.g. gemini-*',
+  'settings.systemPromptKeyTaken': '{key} already has an entry',
+  'settings.systemPromptAllModels': 'All models',
+  'settings.systemPromptAdd': 'Add',
+  'settings.systemPromptRuleCount': 'Rules: {count}',
+  'settings.systemPromptUnfinished': 'Rules are not filled in yet',
+  'settings.systemPromptNoRules': 'No rules yet; add one to save',
+  'settings.systemPromptEmptyText':
+    'Empty text: matching models get no configured system prompt and no longer use other patterns',
+  'settings.systemPromptOneEntry':
+    'Each model uses one entry, never several: an exact ID first, then the most specific pattern',
+  'settings.systemPromptEditJSON': 'Edit JSON',
+  'settings.systemPromptEditEntries': 'Back to entries',
   'settings.activeValue': 'Active',
   'settings.previewFallback':
     '{configured} is in use or unavailable, so the preview service uses {active}',
