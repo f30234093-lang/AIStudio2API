@@ -13,7 +13,7 @@ export const systemPromptModeKeys: Record<SystemPromptMode, TranslationKey> = {
   replace: 'models.systemPromptReplace',
 }
 
-// SystemPromptRule 是替换方式下的一条查找替换规则：literal 为假时 pattern 是 Go RE2 正则，replacement 中的 $1、${name} 引用捕获组；为真时按纯文本查找
+// SystemPromptRule 是替换方式与客户端规则中的一条查找替换规则：literal 为假时 pattern 是 Go RE2 正则，replacement 中的 $1、${name} 引用捕获组；为真时按纯文本查找
 export interface SystemPromptRule {
   pattern: string
   replacement: string
@@ -30,7 +30,7 @@ export interface SystemPrompt {
 // wholeSystemPromptPattern 与服务端一致匹配整段系统提示，旧版写 text 的替换方式按它改写为一条规则
 export const wholeSystemPromptPattern = '(?s)^.*$'
 
-// maxSystemPromptBytes 与服务端一致是整个 MODEL_SYSTEM_PROMPTS 的字节数上限
+// maxSystemPromptBytes 与服务端一致是 MODEL_SYSTEM_PROMPTS 与 CLIENT_PROMPT_RULES 各自的字节数上限
 export const maxSystemPromptBytes = 1 << 20
 
 // emptyRule 返回一条待填写的正则规则
@@ -59,14 +59,15 @@ export function ruleIncomplete(rule: SystemPromptRule): boolean {
   return rule.pattern === '' && rule.replacement !== ''
 }
 
+// filledRules 去掉查找与替换都为空的规则
+export function filledRules(rules: SystemPromptRule[]): SystemPromptRule[] {
+  return rules.filter((rule) => rule.pattern !== '' || rule.replacement !== '')
+}
+
 // filledSystemPrompt 返回编辑中的配置将要保存的内容：前置与后置去掉文字首尾空白、不带规则，替换去掉查找与替换都为空的规则
 export function filledSystemPrompt(draft: SystemPrompt): SystemPrompt {
   if (draft.mode !== 'replace') return { mode: draft.mode, text: draft.text.trim(), rules: [] }
-  return {
-    mode: 'replace',
-    text: '',
-    rules: draft.rules.filter((rule) => rule.pattern !== '' || rule.replacement !== ''),
-  }
+  return { mode: 'replace', text: '', rules: filledRules(draft.rules) }
 }
 
 // parseRule 解析一条替换规则，格式不符时返回 null
@@ -77,6 +78,40 @@ function parseRule(item: unknown): SystemPromptRule | null {
   if (replacement !== undefined && typeof replacement !== 'string') return null
   if (literal !== undefined && typeof literal !== 'boolean') return null
   return { pattern, replacement: replacement ?? '', literal: literal ?? false }
+}
+
+// parseRules 解析规则列表，省略时没有规则，格式不符时返回 null
+function parseRules(value: unknown): SystemPromptRule[] | null {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) return null
+  const rules: SystemPromptRule[] = []
+  for (const item of value) {
+    const rule = parseRule(item)
+    if (rule === null) return null
+    rules.push(rule)
+  }
+  return rules
+}
+
+// formatRule 返回规则写入 JSON 的内容，纯文本规则才写 literal
+function formatRule({ pattern, replacement, literal }: SystemPromptRule): object {
+  return literal ? { pattern, replacement, literal } : { pattern, replacement }
+}
+
+// parseObject 解析 JSON 对象并返回各个键与值，空文本没有内容，不是 JSON 对象或有值不是对象时返回 null
+function parseObject(value: string): [string, Record<string, unknown>][] | null {
+  if (value.trim() === '') return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    return null
+  }
+  const isObject = (item: unknown) =>
+    item !== null && typeof item === 'object' && !Array.isArray(item)
+  if (!isObject(parsed)) return null
+  const entries = Object.entries(parsed as Record<string, Record<string, unknown>>)
+  return entries.every(([, item]) => isObject(item)) ? entries : null
 }
 
 // normalizeModelKey 与服务端一致去掉键的首尾空白与 models/ 前缀
@@ -95,29 +130,16 @@ export function parseSystemPrompts(value: string): Map<string, SystemPrompt> | n
 
 // parseSystemPromptDraft 解析编辑中的 MODEL_SYSTEM_PROMPTS，允许规则还没写查找内容：键去掉 models/ 前缀，mode 省略时为 prepend；前置与后置使用 text，替换使用 rules，旧版替换方式写 text 或不写 rules 时改写为一条整段替换规则；格式不符时返回 null
 export function parseSystemPromptDraft(value: string): Map<string, SystemPrompt> | null {
+  const entries = parseObject(value)
+  if (entries === null) return null
   const prompts = new Map<string, SystemPrompt>()
-  if (value.trim() === '') return prompts
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(value)
-  } catch {
-    return null
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-  for (const [key, item] of Object.entries(parsed as Record<string, unknown>)) {
-    if (item === null || typeof item !== 'object' || Array.isArray(item)) return null
-    const { mode, text, rules } = item as { mode?: unknown; text?: unknown; rules?: unknown }
+  for (const [key, { mode, text, rules }] of entries) {
     const normalizedMode =
       typeof mode === 'string' && mode.trim() ? mode.trim().toLowerCase() : 'prepend'
     if (!systemPromptModes.includes(normalizedMode as SystemPromptMode)) return null
     if (text !== undefined && typeof text !== 'string') return null
-    if (rules !== undefined && !Array.isArray(rules)) return null
-    const parsedRules: SystemPromptRule[] = []
-    for (const rule of rules ?? []) {
-      const parsedRule = parseRule(rule)
-      if (parsedRule === null) return null
-      parsedRules.push(parsedRule)
-    }
+    const parsedRules = parseRules(rules)
+    if (parsedRules === null) return null
     const trimmed = (text ?? '').trim()
     if (normalizedMode !== 'replace') {
       if (parsedRules.length > 0) return null
@@ -155,17 +177,7 @@ export function formatSystemPrompts(prompts: Map<string, SystemPrompt>): string 
       [...prompts].map(([key, prompt]) => {
         if (prompt.mode === 'prepend') return [key, { text: prompt.text }]
         if (prompt.mode === 'append') return [key, { mode: prompt.mode, text: prompt.text }]
-        return [
-          key,
-          {
-            mode: prompt.mode,
-            rules: prompt.rules.map((rule) =>
-              rule.literal
-                ? { pattern: rule.pattern, replacement: rule.replacement, literal: true }
-                : { pattern: rule.pattern, replacement: rule.replacement },
-            ),
-          },
-        ]
+        return [key, { mode: prompt.mode, rules: prompt.rules.map(formatRule) }]
       }),
     ),
   )
@@ -212,4 +224,49 @@ export function lookupSystemPrompt(
     )
   const key = patterns.find((pattern) => models.some((model) => wildcardMatch(pattern, model)))
   return key === undefined ? null : { key, prompt: prompts.get(key)! }
+}
+
+// ClientPrompt 是一个接入客户端的规则：系统提示含识别文字 match 的请求依次套用 rules，match 为空时对所有带系统提示的请求套用
+export interface ClientPrompt {
+  match: string
+  rules: SystemPromptRule[]
+}
+
+// knownClients 是常见客户端的名称与其系统提示中的识别文字
+export const knownClients: Record<string, string> = {
+  Antigravity: 'You are Antigravity',
+  'Claude Code': 'You are Claude Code',
+  Codex: 'You are a coding agent running in the Codex CLI',
+  OpenCode: 'You are OpenCode',
+  OpenClaw: 'running inside OpenClaw',
+  'Hermes Agent': 'You are Hermes Agent',
+  pi: 'inside pi, a coding agent harness',
+  omp: "You are omp's trusted coding assistant",
+}
+
+// parseClientPromptDraft 解析编辑中的 CLIENT_PROMPT_RULES，允许规则还没写查找内容，格式不符时返回 null
+export function parseClientPromptDraft(value: string): Map<string, ClientPrompt> | null {
+  const entries = parseObject(value)
+  if (entries === null) return null
+  const clients = new Map<string, ClientPrompt>()
+  for (const [key, { match, rules }] of entries) {
+    const parsedRules = parseRules(rules)
+    if ((match !== undefined && typeof match !== 'string') || parsedRules === null) return null
+    clients.set(key.trim(), { match: (match ?? '').trim(), rules: parsedRules })
+  }
+  return clients
+}
+
+// formatClientPrompts 把编辑中的客户端规则写回 CLIENT_PROMPT_RULES 的 JSON 文本，按原有顺序套用，识别文字为空时省略 match，去掉没有填写的规则，没有配置时为空
+export function formatClientPrompts(clients: Map<string, ClientPrompt>): string {
+  if (clients.size === 0) return ''
+  return JSON.stringify(
+    Object.fromEntries(
+      [...clients].map(([name, client]) => {
+        const match = client.match.trim()
+        const rules = filledRules(client.rules).map(formatRule)
+        return [name, match === '' ? { rules } : { match, rules }]
+      }),
+    ),
+  )
 }

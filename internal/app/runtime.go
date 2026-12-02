@@ -343,6 +343,7 @@ func (service *trackedService) ApplyHotConfig(cfg config.Config) {
 			ContinuationRewrite:    cfg.ContinuationRewrite,
 			ContinuationPrompt:     cfg.ContinuationPrompt,
 			SystemPrompts:          modelSystemPrompts(cfg.ModelSystemPrompts),
+			ClientPrompts:          clientPrompts(cfg.ClientPromptRules),
 		})
 	}
 	service.buildNativeNonstream.Store(cfg.BuildNativeNonstream)

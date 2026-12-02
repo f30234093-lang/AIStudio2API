@@ -683,9 +683,27 @@ export const messages: Record<TranslationKey, string> = {
     'Insère une regex qui correspond à tout le prompt système, remplacé alors en entier',
   'models.systemPromptSaved': 'Prompt système enregistré et appliqué',
   'models.systemPromptCleared': 'Prompt système supprimé et appliqué',
+  'settings.clientPromptRules': 'Règles des clients',
+  'settings.clientPromptRulesHelp':
+    'Règles de recherche et remplacement par client connecté, communes à tous les modèles de ce client, pour supprimer ou réécrire le prompt système qu’il envoie. Elles s’appliquent avant les prompts système des modèles et ne modifient jamais le texte configuré pour un modèle',
+  'settings.clientPromptRulesInvalid':
+    'Valeur non valide : il faut un objet JSON indexé par nom de client dont les valeurs contiennent match et rules',
+  'settings.clientPromptName': 'Nom du client',
+  'settings.clientPromptNamePlaceholder': 'Nom du client, ex. Antigravity',
+  'settings.clientPromptAll': 'Tous les clients',
+  'settings.clientPromptMatch': 'Texte d’identification',
+  'settings.clientPromptMatchPlaceholder':
+    'Texte toujours présent dans le prompt système du client, ex. You are Antigravity',
+  'settings.clientPromptMatchHelp':
+    'Les règles ci-dessous s’appliquent quand le prompt système d’origine du client contient ce texte, sans tenir compte de la casse',
+  'settings.clientPromptMatchEmpty':
+    'Aucun texte d’identification : les règles ci-dessous s’appliquent à toute requête avec un prompt système',
+  'settings.clientPromptNoRules': 'Aucune règle ; le prompt système n’est pas modifié',
+  'settings.clientPromptSyntaxHelp':
+    'Recherche et remplace règle par règle, dans l’ordre ; un remplacement vide supprime les correspondances. Les regex suivent la syntaxe Go RE2 ; dans le remplacement, $1 et ${name} désignent les groupes capturés et $$ un $ littéral. Les règles de texte cherchent le texte tel quel. Elles s’appliquent au prompt système une fois les phrases d’identité du client retirées par le service, et sont ignorées si la requête n’a pas de prompt système. Le serveur vérifie les regex à l’enregistrement',
   'settings.modelSystemPrompts': 'Prompts système des modèles',
   'settings.modelSystemPromptsHelp':
-    'Entrées par ID de modèle ou motif avec *. Avant et Après prennent un texte, Remplacer prend des règles de recherche et remplacement ; textes et remplacements peuvent venir de fichiers .md. Chaque modèle utilise une seule entrée : l’ID exact d’abord, puis le motif le plus précis. Un modèle seul se modifie aussi dans ses détails',
+    'Entrées par ID de modèle ou motif avec *, ajoutées après les règles des clients. Pour un seul .md avec le rôle du modèle et les règles du projet, utilisez Avant : une fois la partie identité du client supprimée, il se trouve tout en haut du prompt système. Après le place à la suite du prompt système du client, et Remplacer prend des règles propres à ce modèle. Chaque modèle utilise une seule entrée : l’ID exact d’abord, puis le motif le plus précis. Un modèle seul se modifie aussi dans ses détails',
   'settings.modelSystemPromptsInvalid':
     'Valeur non valide : un objet JSON est requis et mode doit être prepend, append ou replace',
   'settings.systemPromptKey': 'ID de modèle ou motif',

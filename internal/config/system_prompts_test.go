@@ -116,3 +116,37 @@ func TestModelSystemPromptsInvalidUsesDefault(t *testing.T) {
 		t.Fatalf("cfg.ModelSystemPrompts = %q, invalid = %v", cfg.ModelSystemPrompts, cfg.Invalid)
 	}
 }
+
+// TestParseClientPromptRules 核对客户端规则保持书写顺序、名称与识别文字去掉首尾空白、可以没有识别文字与规则；格式不符、名称为空或重复、pattern 为空与正则无效时报错
+func TestParseClientPromptRules(t *testing.T) {
+	clients, err := ParseClientPromptRules(`{" Zed ": {"match": " You are Zed ", "rules": [{"pattern": "(?i)zed (\\w+)", "replacement": " $1 "}]}, "Any": {"rules": [{"pattern": "a.b", "literal": true}]}, "Empty": {}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ClientPromptRules{
+		{Client: "Zed", Match: "You are Zed", Rules: []ModelSystemPromptRule{{Pattern: `(?i)zed (\w+)`, Replacement: " $1 "}}},
+		{Client: "Any", Rules: []ModelSystemPromptRule{{Pattern: "a.b", Literal: true}}},
+		{Client: "Empty"},
+	}
+	if !reflect.DeepEqual(clients, want) {
+		t.Fatalf("clients = %#v", clients)
+	}
+	if clients, err := ParseClientPromptRules("  "); err != nil || len(clients) != 0 {
+		t.Fatalf("空值 clients = %#v, err = %v", clients, err)
+	}
+	for _, value := range []string{
+		`[]`,
+		`{"Zed": "You are Zed"}`,
+		`{"Zed": {"text": "a"}}`,
+		`{" ": {"rules": []}}`,
+		`{"Zed": {"rules": []}, " Zed ": {"rules": []}}`,
+		`{"Zed": {"rules": []}} {}`,
+		`{"Zed": {"rules": [{"pattern": "", "replacement": "b"}]}}`,
+		`{"Zed": {"rules": [{"pattern": "(unclosed", "replacement": "b"}]}}`,
+		`{"Zed": {"match": "` + strings.Repeat("a", maxModelSystemPrompts) + `"}}`,
+	} {
+		if _, err := ParseClientPromptRules(value); err == nil {
+			t.Errorf("ParseClientPromptRules(%.60q) 应报错", value)
+		}
+	}
+}

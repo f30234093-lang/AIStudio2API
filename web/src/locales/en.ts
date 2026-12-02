@@ -673,9 +673,27 @@ export const messages: Record<TranslationKey, string> = {
     'Fills in a regex that matches the whole system prompt, so the replacement takes its place',
   'models.systemPromptSaved': 'System prompt saved and in effect',
   'models.systemPromptCleared': 'System prompt removed and in effect',
+  'settings.clientPromptRules': 'Client match rules',
+  'settings.clientPromptRulesHelp':
+    'Find-and-replace rules by connecting client, shared by all models on that client, to remove or rewrite the system prompt the client sends. They run before the model system prompts and never change the text configured for a model',
+  'settings.clientPromptRulesInvalid':
+    'Not a valid value: needs a JSON object keyed by client name whose values have match and rules',
+  'settings.clientPromptName': 'Client name',
+  'settings.clientPromptNamePlaceholder': 'Client name, e.g. Antigravity',
+  'settings.clientPromptAll': 'All clients',
+  'settings.clientPromptMatch': 'Identifying text',
+  'settings.clientPromptMatchPlaceholder':
+    'Text that is always in the client system prompt, e.g. You are Antigravity',
+  'settings.clientPromptMatchHelp':
+    'The rules below run when the original system prompt from the client contains this text; case is ignored',
+  'settings.clientPromptMatchEmpty':
+    'No identifying text: the rules below run on every request with a system prompt',
+  'settings.clientPromptNoRules': 'No rules yet; the system prompt is not changed',
+  'settings.clientPromptSyntaxHelp':
+    'Finds and replaces one rule at a time in order; an empty replacement deletes matches. Regex rules use Go RE2 syntax; in the replacement, $1 and ${name} refer to capture groups and $$ is a literal $. Text rules match exactly as written. Rules run on the system prompt after the service removes client identity sentences, and are skipped when a request has no system prompt. The server checks regexes on save',
   'settings.modelSystemPrompts': 'Model system prompts',
   'settings.modelSystemPromptsHelp':
-    'Entries by model ID or a pattern with *. Prepend and Append take text, Replace takes find-and-replace rules; text and replacements can be filled from .md files. Each model uses one entry: an exact ID first, then the most specific pattern. Single models can also be edited in model details',
+    'Entries by model ID or a pattern with *, merged in after the client match rules. For one .md with the model role and project rules, use Prepend: once the client identity section is removed, it sits at the very top of the system prompt. Append puts it after the client system prompt, and Replace takes find-and-replace rules for that model only. Each model uses one entry: an exact ID first, then the most specific pattern. Single models can also be edited in model details',
   'settings.modelSystemPromptsInvalid':
     'Not a valid value: needs a JSON object, and mode must be prepend, append or replace',
   'settings.systemPromptKey': 'Model ID or pattern',

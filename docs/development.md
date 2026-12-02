@@ -367,6 +367,7 @@ Camoufox 运行中与服务的 WebDriver BiDi 连接断开时，服务最多等 
 | `MODEL_MAPPING` | 模型别名映射 | 空 |
 | `MODEL_CHANNELS` | 按模型指定上游通道 | 空 |
 | `MODEL_ACCOUNTS` | 按模型限定可用账户 | 空 |
+| `CLIENT_PROMPT_RULES` | 按接入客户端改写系统提示的查找替换规则 | 空 |
 | `MODEL_SYSTEM_PROMPTS` | 按模型并入的系统提示词 | 空 |
 | `HIDE_MODELS` | 不在 API 中显示的模型 | 空 |
 | `GENERATE_CONTENT_ACCOUNTS` | 迁移模型改走 GenerateContent 的账户 | 空 |
@@ -411,7 +412,8 @@ Camoufox 运行中与服务的 WebDriver BiDi 连接断开时，服务最多等 
 - `MODEL_MAPPING`：逗号分隔，每项以最后一个 `:` 分成别名与模型 ID；保存后立即生效
 - `MODEL_CHANNELS`：逗号分隔，每项以最后一个 `:` 分成模型 ID 与通道 `playground` 或 `build`；保存后立即生效
 - `MODEL_ACCOUNTS`：逗号分隔，每项以最后一个 `:` 分成模型 ID 与以 `|` 分隔的账户 ID，该模型的自动选号只在这些账户中进行并与 `API_KEY_ACCOUNTS` 取交集；指定账户与绑定文件的请求不受此限制；未列出的模型可用全部账户；保存后立即生效
-- `MODEL_SYSTEM_PROMPTS`：JSON 对象，键为模型 ID 或含 `*` 的通配项，值为 `mode`（`prepend`、`append` 或 `replace`，省略时为 `prepend`）与 `text`（前置与后置）或 `rules`（替换，每条为 `pattern`、`replacement` 与可选的 `literal`），不超过 1 MiB；`config.ParseModelSystemPrompts` 在保存与启动时校验并编译正则，旧版替换方式的 `text` 改写为一条 `(?s)^.*$` 规则，`internal/app/channels.go` 的 `modelSystemPrompts` 用 `aistudio.NewSystemPromptRule` 预编译；`.env` 以 `strconv.Quote` 写成一行，读取时一行最长 8 MiB；`internal/aistudio/system_prompt.go` 的 `modelSystem` 在 `clientSystem` 删句之后并入，`normalizeTurns` 与 `countTurns` 都经它改写系统指令；`-search` 型号由 `ResolveSearchGenerateRequest` 标记 `SearchAlias`，计数请求从同一生成请求带上该标记；Live 与 Robotics 不并入；匹配与合并规则见 README 的“按模型系统提示词”；保存后立即生效
+- `CLIENT_PROMPT_RULES`：JSON 对象，键为客户端名称，值为识别文字 `match`（可省略）与 `rules`（与 `MODEL_SYSTEM_PROMPTS` 替换方式的规则相同），不超过 1 MiB；`config.ParseClientPromptRules` 按书写顺序解析，在保存与启动时校验并编译正则，`internal/app/channels.go` 的 `clientPrompts` 预编译后写入 `aistudio.RequestOptions.ClientPrompts`；`modelSystem` 在 `clientSystem` 删句之后、并入模型系统提示词之前套用，用删句之前的原文识别客户端；Live 与 Robotics 不套用；保存后立即生效
+- `MODEL_SYSTEM_PROMPTS`：JSON 对象，键为模型 ID 或含 `*` 的通配项，值为 `mode`（`prepend`、`append` 或 `replace`，省略时为 `prepend`）与 `text`（前置与后置）或 `rules`（替换，每条为 `pattern`、`replacement` 与可选的 `literal`），不超过 1 MiB；`config.ParseModelSystemPrompts` 在保存与启动时校验并编译正则，旧版替换方式的 `text` 改写为一条 `(?s)^.*$` 规则，`internal/app/channels.go` 的 `modelSystemPrompts` 用 `aistudio.NewSystemPromptRule` 预编译；`.env` 以 `strconv.Quote` 写成一行，读取时一行最长 8 MiB；`internal/aistudio/system_prompt.go` 的 `modelSystem` 在 `clientSystem` 删句与客户端规则之后并入，`normalizeTurns` 与 `countTurns` 都经它改写系统指令；`-search` 型号由 `ResolveSearchGenerateRequest` 标记 `SearchAlias`，计数请求从同一生成请求带上该标记；Live 与 Robotics 不并入；匹配与合并规则见 README 的“按模型系统提示词”；保存后立即生效
 - `HIDE_MODELS`：逗号分隔的模型 ID，可带 `models/` 前缀；公开目录去掉这些模型与指向它们的 `MODEL_MAPPING` 别名，生成、计数、embedding、Live、视频与转录请求解析别名与后缀后命中时返回 404；管理端目录照常列出；保存后立即生效
 - `GENERATE_CONTENT_ACCOUNTS`：逗号分隔的账户 ID；模型目录 field 79 为 kind `2` 且 background 为真（`interaction_model` 与 `interaction_task`）的模型在这些账户上改走 `GenerateContent`，其余模型与账户不变；保存后立即生效
 - `BUILD_NATIVE_NONSTREAM`：启用 Build 通道时，非流式请求优先选择 Build 原生单次调用

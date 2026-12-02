@@ -640,9 +640,24 @@ export const messages = {
   'models.systemPromptRuleWholeHelp': '填入匹配整段系统提示的正则，用替换内容换掉全文',
   'models.systemPromptSaved': '系统提示词已保存，立即生效',
   'models.systemPromptCleared': '系统提示词已删除，立即生效',
+  'settings.clientPromptRules': '客户端匹配规则',
+  'settings.clientPromptRulesHelp':
+    '按接入客户端配置查找替换规则，该客户端的所有模型共用一份，用来删去或改写客户端自带的系统提示。规则先于模型系统提示词套用，不会改动配置给模型的文字',
+  'settings.clientPromptRulesInvalid':
+    '不是有效的配置：需要 JSON 对象，键为客户端名称，值含 match 与 rules',
+  'settings.clientPromptName': '客户端名称',
+  'settings.clientPromptNamePlaceholder': '客户端名称，如 Antigravity',
+  'settings.clientPromptAll': '所有客户端',
+  'settings.clientPromptMatch': '识别文字',
+  'settings.clientPromptMatchPlaceholder': '客户端系统提示中固定出现的文字，如 You are Antigravity',
+  'settings.clientPromptMatchHelp': '客户端原本的系统提示含这段文字时套用以下规则，不区分大小写',
+  'settings.clientPromptMatchEmpty': '识别文字为空：以下规则对所有带系统提示的请求套用',
+  'settings.clientPromptNoRules': '还没有规则，不会改动系统提示',
+  'settings.clientPromptSyntaxHelp':
+    '按顺序逐条查找并替换，替换内容留空即删除：正则使用 Go RE2 语法，替换内容中 $1、${name} 引用捕获组，$$ 表示 $；文本按原样查找。规则作用于服务删去客户端身份句之后的系统提示，请求没有系统提示时不套用。正则在保存时由服务端校验',
   'settings.modelSystemPrompts': '模型系统提示词',
   'settings.modelSystemPromptsHelp':
-    '按模型 ID 或含 * 的通配项配置：前置与后置写一段文字，替换写查找替换规则，文字与替换内容可从 .md 文件填入。每个模型只套用一项，精确 ID 优先，其次是最具体的通配项。单个模型也可在模型详情中编辑',
+    '按模型 ID 或含 * 的通配项配置，在客户端匹配规则之后并入。一份含模型角色、项目规则的 .md 用前置：客户端的身份段删去后，它就在系统提示的最前面；后置放在客户端系统提示之后，替换写只对该模型生效的查找替换规则。每个模型只套用一项，精确 ID 优先，其次是最具体的通配项。单个模型也可在模型详情中编辑',
   'settings.modelSystemPromptsInvalid':
     '不是有效的配置：需要 JSON 对象，mode 只能是 prepend、append 或 replace',
   'settings.systemPromptKey': '模型 ID 或通配项',

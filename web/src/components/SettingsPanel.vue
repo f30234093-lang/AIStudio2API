@@ -15,6 +15,7 @@ import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui'
 import AccountFilterMenu from './AccountFilterMenu.vue'
 import AccountOrderList from './AccountOrderList.vue'
 import ApiKeyInput from './ApiKeyInput.vue'
+import ClientPromptEntries from './ClientPromptEntries.vue'
 import DetailDialog from './DetailDialog.vue'
 import DurationInput from './DurationInput.vue'
 import ModelAccountRows from './ModelAccountRows.vue'
@@ -120,6 +121,7 @@ const sections: {
       'model_mapping',
       'model_channels',
       'model_accounts',
+      'client_prompt_rules',
       'model_system_prompts',
       'nonstream_keepalive',
       'fake_stream',
@@ -1385,6 +1387,23 @@ async function saveConfig(): Promise<void> {
                 :model-placeholder="t('settings.selectModel')"
                 :add-label="t('settings.addModelChannel')"
                 @change="form.model_accounts = $event"
+              />
+            </SettingRow>
+            <SettingRow
+              :label="t('settings.clientPromptRules')"
+              group-id="setting-client-prompt-rules"
+              stacked
+              :description="t('settings.clientPromptRulesHelp')"
+              effect="immediate"
+              :changed="changedFields.has('client_prompt_rules')"
+              :env="environmentKey('client_prompt_rules')"
+            >
+              <ClientPromptEntries
+                role="group"
+                aria-labelledby="setting-client-prompt-rules-label"
+                :value="form.client_prompt_rules"
+                :locked="environmentKey('client_prompt_rules') !== undefined"
+                @change="form.client_prompt_rules = $event"
               />
             </SettingRow>
             <SettingRow

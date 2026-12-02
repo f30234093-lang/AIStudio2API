@@ -38,15 +38,30 @@ func modelSystemPrompts(value string) aistudio.SystemPrompts {
 	parsed, _ := config.ParseModelSystemPrompts(value)
 	prompts := make(map[string]aistudio.SystemPrompt, len(parsed))
 	for model, prompt := range parsed {
-		converted := aistudio.SystemPrompt{Mode: aistudio.SystemPromptMode(prompt.Mode), Text: prompt.Text}
-		for _, rule := range prompt.Rules {
-			if compiled, err := aistudio.NewSystemPromptRule(rule.Pattern, rule.Replacement, rule.Literal); err == nil {
-				converted.Rules = append(converted.Rules, compiled)
-			}
-		}
-		prompts[model] = converted
+		prompts[model] = aistudio.SystemPrompt{Mode: aistudio.SystemPromptMode(prompt.Mode), Text: prompt.Text, Rules: systemPromptRules(prompt.Rules)}
 	}
 	return aistudio.NewSystemPrompts(prompts)
+}
+
+// clientPrompts 把 CLIENT_PROMPT_RULES 转成按顺序套用的客户端规则，配置已在保存与启动时校验
+func clientPrompts(value string) []aistudio.ClientPrompt {
+	parsed, _ := config.ParseClientPromptRules(value)
+	clients := make([]aistudio.ClientPrompt, len(parsed))
+	for index, client := range parsed {
+		clients[index] = aistudio.NewClientPrompt(client.Match, systemPromptRules(client.Rules))
+	}
+	return clients
+}
+
+// systemPromptRules 预编译配置中的查找替换规则
+func systemPromptRules(rules []config.ModelSystemPromptRule) []aistudio.SystemPromptRule {
+	var compiled []aistudio.SystemPromptRule
+	for _, rule := range rules {
+		if item, err := aistudio.NewSystemPromptRule(rule.Pattern, rule.Replacement, rule.Literal); err == nil {
+			compiled = append(compiled, item)
+		}
+	}
+	return compiled
 }
 
 // accountOrder 把 ACCOUNT_ORDER 拆成依次排列的账户 ID

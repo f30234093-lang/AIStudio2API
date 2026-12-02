@@ -26,6 +26,20 @@ type SystemPrompt struct {
 	Mode  SystemPromptMode
 	Text  string
 	Rules []SystemPromptRule
+	// Clients 是并入配置之前依次套用的客户端规则，与模型无关
+	Clients []ClientPrompt
+}
+
+// ClientPrompt 是一个客户端的查找替换规则，只对系统提示中含识别文字的请求套用
+type ClientPrompt struct {
+	// match 是小写的识别文字，为空时对所有带系统提示的请求套用
+	match string
+	rules []SystemPromptRule
+}
+
+// NewClientPrompt 建立一个客户端的规则，识别文字不区分大小写
+func NewClientPrompt(match string, rules []SystemPromptRule) ClientPrompt {
+	return ClientPrompt{match: strings.ToLower(match), rules: rules}
 }
 
 // SystemPromptRule 是替换方式下的一条查找替换规则：正则规则按 Go RE2 匹配，替换内容中的 $1、${name} 引用捕获组；纯文本规则按原样查找
@@ -154,7 +168,7 @@ func wildcardMatch(pattern, value string) bool {
 // apply 按模式把配置并入已按 clientSystem 改写的系统指令：前置与后置时配置的文字作为单独一段，与客户端系统提示隔一个空行；替换时按规则改写客户端系统提示
 func (prompt SystemPrompt) apply(system []string) []string {
 	if prompt.Mode == SystemPromptReplace {
-		return prompt.replace(system)
+		return replaceSystem(system, prompt.Rules)
 	}
 	switch {
 	case prompt.Text == "":
@@ -168,11 +182,11 @@ func (prompt SystemPrompt) apply(system []string) []string {
 	}
 }
 
-// replace 在客户端系统提示全文上依次套用各条规则：没有改动时原样返回各段，改动后合成一段，结果为空时没有系统指令；客户端没有系统提示时规则对空文本匹配，如 (?s)^.*$ 也能写入系统指令
-func (prompt SystemPrompt) replace(system []string) []string {
+// replaceSystem 在客户端系统提示全文上依次套用各条规则：没有改动时原样返回各段，改动后合成一段，结果为空时没有系统指令；客户端没有系统提示时规则对空文本匹配，如 (?s)^.*$ 也能写入系统指令
+func replaceSystem(system []string, rules []SystemPromptRule) []string {
 	original := SystemText(system)
 	text := original
-	for _, rule := range prompt.Rules {
+	for _, rule := range rules {
 		text = rule.replace(text)
 	}
 	switch {
@@ -185,7 +199,21 @@ func (prompt SystemPrompt) replace(system []string) []string {
 	}
 }
 
-// modelSystem 先按 clientSystem 改写客户端系统提示，再并入按模型配置的系统提示词，配置的文字不经 clientSystem 删句；Generate 与 CountTokens 都经此改写系统指令
+// replaceClients 依次套用系统提示原文含识别文字的客户端的规则，original 为 clientSystem 删句之前的原文，识别不受删句影响；客户端没有带系统提示或已删空时不套用
+func (prompt SystemPrompt) replaceClients(system, original []string) []string {
+	if len(prompt.Clients) == 0 || len(system) == 0 {
+		return system
+	}
+	text := strings.ToLower(SystemText(original))
+	for _, client := range prompt.Clients {
+		if len(system) > 0 && strings.Contains(text, client.match) {
+			system = replaceSystem(system, client.rules)
+		}
+	}
+	return system
+}
+
+// modelSystem 先按 clientSystem 改写客户端系统提示，再套用客户端规则，最后并入按模型配置的系统提示词，配置的文字不经 clientSystem 删句与客户端规则；Generate 与 CountTokens 都经此改写系统指令
 func modelSystem(system []string, configured SystemPrompt) []string {
-	return configured.apply(clientSystem(system))
+	return configured.apply(configured.replaceClients(clientSystem(system), system))
 }

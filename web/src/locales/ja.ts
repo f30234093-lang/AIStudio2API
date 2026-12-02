@@ -677,9 +677,27 @@ export const messages: Record<TranslationKey, string> = {
     'システムプロンプト全体に一致する正規表現を入力し、置換内容で全文を置き換えます',
   'models.systemPromptSaved': 'システムプロンプトを保存し、すぐに反映しました',
   'models.systemPromptCleared': 'システムプロンプトを削除し、すぐに反映しました',
+  'settings.clientPromptRules': 'クライアント一致ルール',
+  'settings.clientPromptRulesHelp':
+    '接続するクライアントごとの検索と置換のルールです。そのクライアントのすべてのモデルで共有し、クライアントが送るシステムプロンプトの削除や書き換えに使います。モデルのシステムプロンプトより先に適用され、モデルに設定したテキストは変更しません',
+  'settings.clientPromptRulesInvalid':
+    '有効な設定ではありません。クライアント名をキーとし、値に match と rules を持つ JSON オブジェクトが必要です',
+  'settings.clientPromptName': 'クライアント名',
+  'settings.clientPromptNamePlaceholder': 'クライアント名。例: Antigravity',
+  'settings.clientPromptAll': 'すべてのクライアント',
+  'settings.clientPromptMatch': '識別テキスト',
+  'settings.clientPromptMatchPlaceholder':
+    'クライアントのシステムプロンプトに必ず含まれるテキスト。例: You are Antigravity',
+  'settings.clientPromptMatchHelp':
+    'クライアントが送った元のシステムプロンプトにこのテキストが含まれるとき、以下のルールを適用します。大文字と小文字は区別しません',
+  'settings.clientPromptMatchEmpty':
+    '識別テキストが空です。以下のルールはシステムプロンプトのあるすべてのリクエストに適用されます',
+  'settings.clientPromptNoRules': 'ルールがないため、システムプロンプトは変更されません',
+  'settings.clientPromptSyntaxHelp':
+    'ルールを順に 1 つずつ検索して置換し、置換内容が空なら一致した部分を削除します。正規表現は Go RE2 構文で、置換内容の $1、${name} はキャプチャグループ、$$ は $ を表します。テキストはそのまま検索します。ルールはサービスがクライアントの自己紹介文を削除した後のシステムプロンプトに適用され、リクエストにシステムプロンプトがなければ適用されません。正規表現は保存時にサーバーが検証します',
   'settings.modelSystemPrompts': 'モデルのシステムプロンプト',
   'settings.modelSystemPromptsHelp':
-    'モデル ID または * を含むパターンごとに設定します。前に追加と後に追加はテキスト、置き換えは検索と置換のルールを書き、テキストと置換内容は .md ファイルから入力できます。各モデルに使われる設定は 1 つで、完全一致の ID、次に最も具体的なパターンの順です。個別のモデルはモデル詳細でも編集できます',
+    'モデル ID または * を含むパターンごとに設定し、クライアント一致ルールの後に加えます。モデルの役割やプロジェクトのルールをまとめた .md には「前に追加」を使います。クライアントの自己紹介部分を削除すると、システムプロンプトの先頭に置かれます。「後に追加」はクライアントのシステムプロンプトの後に置き、「置き換え」はそのモデルだけの検索と置換のルールを書きます。各モデルに使われる設定は 1 つで、完全一致の ID、次に最も具体的なパターンの順です。個別のモデルはモデル詳細でも編集できます',
   'settings.modelSystemPromptsInvalid':
     '有効な値ではありません。JSON オブジェクトが必要で、mode は prepend、append、replace のいずれかです',
   'settings.systemPromptKey': 'モデル ID またはパターン',

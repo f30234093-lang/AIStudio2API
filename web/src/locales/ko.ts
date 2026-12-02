@@ -673,9 +673,27 @@ export const messages: Record<TranslationKey, string> = {
     '시스템 프롬프트 전체와 일치하는 정규식을 채워 바꿀 내용으로 전문을 대체합니다',
   'models.systemPromptSaved': '시스템 프롬프트를 저장했고 바로 적용됩니다',
   'models.systemPromptCleared': '시스템 프롬프트를 삭제했고 바로 적용됩니다',
+  'settings.clientPromptRules': '클라이언트 일치 규칙',
+  'settings.clientPromptRulesHelp':
+    '접속하는 클라이언트별 찾아 바꾸기 규칙으로, 그 클라이언트의 모든 모델이 함께 쓰며 클라이언트가 보내는 시스템 프롬프트를 지우거나 고칩니다. 모델 시스템 프롬프트보다 먼저 적용되며 모델에 설정한 텍스트는 바꾸지 않습니다',
+  'settings.clientPromptRulesInvalid':
+    '올바른 설정이 아닙니다. 클라이언트 이름을 키로 하고 값에 match와 rules가 있는 JSON 객체여야 합니다',
+  'settings.clientPromptName': '클라이언트 이름',
+  'settings.clientPromptNamePlaceholder': '클라이언트 이름, 예: Antigravity',
+  'settings.clientPromptAll': '모든 클라이언트',
+  'settings.clientPromptMatch': '식별 텍스트',
+  'settings.clientPromptMatchPlaceholder':
+    '클라이언트 시스템 프롬프트에 항상 나오는 텍스트, 예: You are Antigravity',
+  'settings.clientPromptMatchHelp':
+    '클라이언트가 보낸 원래 시스템 프롬프트에 이 텍스트가 있으면 아래 규칙을 적용합니다. 대소문자는 구분하지 않습니다',
+  'settings.clientPromptMatchEmpty':
+    '식별 텍스트가 비어 있습니다. 아래 규칙은 시스템 프롬프트가 있는 모든 요청에 적용됩니다',
+  'settings.clientPromptNoRules': '규칙이 없어 시스템 프롬프트를 바꾸지 않습니다',
+  'settings.clientPromptSyntaxHelp':
+    '규칙을 순서대로 하나씩 찾아 바꾸며, 바꿀 내용을 비우면 일치한 부분을 지웁니다. 정규식은 Go RE2 문법을 쓰고 바꿀 내용의 $1, ${name}은 캡처 그룹, $$는 $를 뜻합니다. 텍스트는 그대로 찾습니다. 규칙은 서비스가 클라이언트 신원 문장을 지운 뒤의 시스템 프롬프트에 적용되며, 요청에 시스템 프롬프트가 없으면 적용되지 않습니다. 정규식은 저장할 때 서버가 검증합니다',
   'settings.modelSystemPrompts': '모델 시스템 프롬프트',
   'settings.modelSystemPromptsHelp':
-    '모델 ID 또는 *가 들어간 패턴별로 설정합니다. 앞에 추가와 뒤에 추가는 텍스트를, 대체는 찾아 바꾸기 규칙을 쓰며 텍스트와 바꿀 내용은 .md 파일에서 채울 수 있습니다. 모델마다 설정 하나만 쓰이며 정확한 ID, 그다음 가장 구체적인 패턴 순입니다. 개별 모델은 모델 상세에서도 편집할 수 있습니다',
+    '모델 ID 또는 *가 들어간 패턴별로 설정하며 클라이언트 일치 규칙 다음에 합쳐집니다. 모델 역할과 프로젝트 규칙을 담은 .md 하나라면 앞에 추가를 쓰세요. 클라이언트의 신원 부분을 지우면 시스템 프롬프트 맨 앞에 놓입니다. 뒤에 추가는 클라이언트 시스템 프롬프트 뒤에 놓고, 대체는 그 모델에만 적용되는 찾아 바꾸기 규칙을 씁니다. 모델마다 설정 하나만 쓰이며 정확한 ID, 그다음 가장 구체적인 패턴 순입니다. 개별 모델은 모델 상세에서도 편집할 수 있습니다',
   'settings.modelSystemPromptsInvalid':
     '올바른 값이 아닙니다. JSON 객체여야 하며 mode는 prepend, append 또는 replace여야 합니다',
   'settings.systemPromptKey': '모델 ID 또는 패턴',

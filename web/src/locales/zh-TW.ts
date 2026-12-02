@@ -648,9 +648,24 @@ export const messages: Record<TranslationKey, string> = {
   'models.systemPromptRuleWholeHelp': '填入比對整段系統提示的正規表示式，用取代內容換掉全文',
   'models.systemPromptSaved': '系統提示詞已儲存，立即生效',
   'models.systemPromptCleared': '系統提示詞已刪除，立即生效',
+  'settings.clientPromptRules': '用戶端比對規則',
+  'settings.clientPromptRulesHelp':
+    '按接入用戶端設定尋找取代規則，該用戶端的所有模型共用一份，用來刪去或改寫用戶端自帶的系統提示。規則先於模型系統提示詞套用，不會改動設定給模型的文字',
+  'settings.clientPromptRulesInvalid':
+    '不是有效的設定：需要 JSON 物件，鍵為用戶端名稱，值含 match 與 rules',
+  'settings.clientPromptName': '用戶端名稱',
+  'settings.clientPromptNamePlaceholder': '用戶端名稱，如 Antigravity',
+  'settings.clientPromptAll': '所有用戶端',
+  'settings.clientPromptMatch': '識別文字',
+  'settings.clientPromptMatchPlaceholder': '用戶端系統提示中固定出現的文字，如 You are Antigravity',
+  'settings.clientPromptMatchHelp': '用戶端原本的系統提示含這段文字時套用以下規則，不區分大小寫',
+  'settings.clientPromptMatchEmpty': '識別文字為空：以下規則對所有帶系統提示的請求套用',
+  'settings.clientPromptNoRules': '還沒有規則，不會改動系統提示',
+  'settings.clientPromptSyntaxHelp':
+    '按順序逐條尋找並取代，取代內容留空即刪除：正規表示式使用 Go RE2 語法，取代內容中 $1、${name} 引用擷取群組，$$ 表示 $；文字按原樣尋找。規則作用於服務刪去用戶端身分句之後的系統提示，請求沒有系統提示時不套用。正規表示式在儲存時由服務端校驗',
   'settings.modelSystemPrompts': '模型系統提示詞',
   'settings.modelSystemPromptsHelp':
-    '按模型 ID 或含 * 的萬用項設定：前置與後置寫一段文字，取代寫尋找取代規則，文字與取代內容可從 .md 檔案填入。每個模型只套用一項，精確 ID 優先，其次是最具體的萬用項。單個模型也可在模型詳情中編輯',
+    '按模型 ID 或含 * 的萬用項設定，在用戶端比對規則之後併入。一份含模型角色、專案規則的 .md 用前置：用戶端的身分段刪去後，它就在系統提示的最前面；後置放在用戶端系統提示之後，取代寫只對該模型生效的尋找取代規則。每個模型只套用一項，精確 ID 優先，其次是最具體的萬用項。單個模型也可在模型詳情中編輯',
   'settings.modelSystemPromptsInvalid':
     '不是有效的設定：需要 JSON 物件，mode 只能是 prepend、append 或 replace',
   'settings.systemPromptKey': '模型 ID 或萬用項',

@@ -185,3 +185,34 @@ func TestAdminConfigModelSystemPrompts(t *testing.T) {
 		}
 	}
 }
+
+// TestAdminConfigClientPromptRules 核对管理接口保存的客户端规则写入 .env 并随配置返回，格式不符时拒绝保存
+func TestAdminConfigClientPromptRules(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	if err := config.Default().Save(path); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	pool := aistudio.NewAccountPool(nil, 1)
+	admin := &runtimeAdmin{configPath: path, requests: newRequestRegistry(), pool: pool, service: &trackedService{pool: pool}}
+	value, err := admin.RuntimeConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := `{"Zed":{"match":"You are Zed","rules":[{"pattern":"(?s)<identity>.*?</identity>\\n?","replacement":""}]},"Any":{"rules":[]}}`
+	value.ClientPromptRules = rules
+	if value, err = admin.UpdateRuntimeConfig(ctx, value); err != nil || value.ClientPromptRules != rules {
+		t.Fatalf("value.ClientPromptRules = %q, err = %v", value.ClientPromptRules, err)
+	}
+	saved, err := config.Load(path)
+	if err != nil || saved.ClientPromptRules != rules {
+		t.Fatalf("saved.ClientPromptRules = %q, err = %v", saved.ClientPromptRules, err)
+	}
+	if clients := clientPrompts(saved.ClientPromptRules); len(clients) != 2 {
+		t.Fatalf("clients = %+v", clients)
+	}
+	value.ClientPromptRules = `{"Zed":{"rules":[{"pattern":"(unclosed","replacement":""}]}}`
+	if _, err := admin.UpdateRuntimeConfig(ctx, value); err == nil {
+		t.Fatal("正则无效时应拒绝保存")
+	}
+}

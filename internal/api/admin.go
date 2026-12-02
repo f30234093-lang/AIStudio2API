@@ -403,6 +403,7 @@ type RuntimeConfig struct {
 	ModelChannels             string               `json:"model_channels"`
 	ModelAccounts             string               `json:"model_accounts"`
 	ModelSystemPrompts        string               `json:"model_system_prompts"`
+	ClientPromptRules         string               `json:"client_prompt_rules"`
 	APIKeyAccounts            string               `json:"api_key_accounts"`
 	WAABackend                string               `json:"waa_backend"`
 	MediaOutput               string               `json:"media_output"`

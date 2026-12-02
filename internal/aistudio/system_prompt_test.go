@@ -257,3 +257,36 @@ func TestSystemPromptReachesAssistantInstructions(t *testing.T) {
 		t.Fatalf("instructions = %q", instructions)
 	}
 }
+
+// TestClientPromptRules 核对客户端规则只对系统提示原文含识别文字的请求套用，识别不区分大小写且不受 clientSystem 删句影响；规则在并入按模型系统提示词之前改写客户端系统提示，不改写配置的文字，不同模型可以并入不同的文字；没有客户端系统提示时不套用
+func TestClientPromptRules(t *testing.T) {
+	opts := RequestOptions{
+		SystemPrompts: NewSystemPrompts(map[string]SystemPrompt{
+			"gemini-4-pro":   {Mode: SystemPromptPrepend, Text: "<identity>pro</identity>"},
+			"gemini-4-flash": {Mode: SystemPromptAppend, Text: "flash"},
+		}),
+		ClientPrompts: []ClientPrompt{
+			NewClientPrompt("You are OpenCode", []SystemPromptRule{mustRule(t, "Be concise.", "Be brief.", true)}),
+			NewClientPrompt("running in Example IDE", []SystemPromptRule{mustRule(t, `(?s)<identity>.*?</identity>\n`, "", false)}),
+			NewClientPrompt("", []SystemPromptRule{mustRule(t, `(?s)^.*$`, "${0}!", false)}),
+		},
+	}
+	ide := []string{"<identity>\nYou help, Running in example IDE.\n</identity>\n", "Be concise."}
+	for _, test := range []struct {
+		name, model string
+		client      []string
+		want        string
+	}{
+		{"model text takes the place of the removed block", "gemini-4-pro", ide, "<identity>pro</identity>\n\nBe concise.!"},
+		{"another model uses the same client rules", "gemini-4-flash", ide, "Be concise.!\n\nflash"},
+		{"model without an entry", "gemini-3-pro", ide, "Be concise.!"},
+		{"client found by a sentence that is removed", "gemini-3-pro", []string{"You are OpenCode, a tool. Be concise."}, "Be brief.!"},
+		{"other clients", "gemini-3-pro", []string{"<identity>\nkeep\n</identity>\nBe concise."}, "<identity>\nkeep\n</identity>\nBe concise.!"},
+		{"no client system prompt", "gemini-4-pro", nil, "<identity>pro</identity>"},
+	} {
+		system, _ := (&PooledService{}).generateTurnsWith(GenerateRequest{Model: test.model, System: slices.Clone(test.client), Contents: userTurn("hi")}, opts)
+		if text := SystemText(system); text != test.want {
+			t.Errorf("%s: system = %q, want %q", test.name, text, test.want)
+		}
+	}
+}

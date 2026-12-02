@@ -499,6 +499,8 @@ export interface ServiceConfig {
   model_mapping: string
   model_channels: string
   model_accounts: string
+  // client_prompt_rules 是 JSON 对象形式的客户端规则，键为客户端名称，值含识别文字 match 与查找替换规则 rules
+  client_prompt_rules: string
   // model_system_prompts 是 JSON 对象形式的按模型系统提示词，键为模型 ID 或含 * 的通配项
   model_system_prompts: string
   api_key_accounts: string

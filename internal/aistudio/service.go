@@ -29,11 +29,14 @@ type RequestOptions struct {
 	ContinuationPrompt     string
 	// SystemPrompts 是按模型并入系统指令的系统提示词
 	SystemPrompts SystemPrompts
+	// ClientPrompts 是并入按模型系统提示词之前依次套用的客户端规则
+	ClientPrompts []ClientPrompt
 }
 
-// systemPrompt 返回模型请求套用的按模型系统提示词，search 表示请求的是 -search 搜索型号，没有配置时为零值
+// systemPrompt 返回模型请求套用的系统提示词改写：各客户端的规则与按模型系统提示词，search 表示请求的是 -search 搜索型号，都没有配置时为零值
 func (opts RequestOptions) systemPrompt(modelID string, search bool) SystemPrompt {
 	prompt, _ := opts.SystemPrompts.Lookup(modelID, search)
+	prompt.Clients = opts.ClientPrompts
 	return prompt
 }
 

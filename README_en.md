@@ -690,6 +690,7 @@ Process environment variables override the same keys in `.env`, and those settin
 | `MODEL_MAPPING` | empty | Client model names mapped to catalog models, each item `alias:model ID`, comma separated |
 | `MODEL_CHANNELS` | empty | Limit a model to one channel, each item `model ID:playground` or `model ID:build`; also selectable in model details on the Model catalog page, applied on save |
 | `MODEL_ACCOUNTS` | empty | Accounts a model may use, each item `model ID:account\|account`; models not listed can use every account. Also selectable in model details on the Model catalog page, applied on save |
+| `CLIENT_PROMPT_RULES` | empty | Find-and-replace rules by connecting client that rewrite the client system prompt before `MODEL_SYSTEM_PROMPTS`: a JSON object keyed by client name with values written `{"match": "identifying text", "rules": [{"pattern": "…", "replacement": "…"}]}`. Usually edited in Settings, applied on save; see [Client match rules](#client-match-rules) |
 | `MODEL_SYSTEM_PROMPTS` | empty | System prompts merged into the system instruction per model: a JSON object keyed by model ID or a pattern with `*`, Prepend and Append written `{"mode": "prepend", "text": "…"}`, Replace written `{"mode": "replace", "rules": [{"pattern": "…", "replacement": "…"}]}`. Usually edited in Settings or in model details on the Model catalog page, applied on save; format and rules in [Per-model system prompts](#per-model-system-prompts) |
 | `HIDE_MODELS` | empty | Model IDs not shown in the API, comma-separated; they are left out of `/v1/models` and requests return an error saying the model is hidden in settings. Also switchable per model on the Model catalog page, applied on save |
 | `GENERATE_CONTENT_ACCOUNTS` | empty | Account IDs, comma-separated, that send models Google moved to the task API via GenerateContent instead; this differs from AI Studio and may trigger Google's risk controls; applied on save |
@@ -859,6 +860,8 @@ Open a model on the Model catalog page, pick a merge mode under "System prompt",
 
 The text for Prepend and Append and the replacement of a rule can be filled from a `.md` or `.txt` file (UTF-8, up to 1 MiB): click "Fill from file" or drop the file on the box. This copies the file as it is at that moment; later changes to the file are not picked up. For regex rules, `$` in the file is written as `$$`, so it is still sent as `$` and never read as a capture group. To replace the whole system prompt with a `.md` file, click "Match everything" next to Find, then pick the file for "Replace with".
 
+For one `.md` file with the model role and project rules, Prepend is the recommended mode: remove the client's own identity section with the [client match rules](#client-match-rules) first, and the text sits at the very top of the system instruction, followed by the client's tool instructions and the rest.
+
 | Merge mode | `mode` | Effect |
 | --- | --- | --- |
 | Prepend (default) | `prepend` | The text goes before the client system prompt, separated by a blank line |
@@ -866,7 +869,7 @@ The text for Prepend and Append and the replacement of a rule can be filled from
 | Replace | `replace` | Applies the [replace rules](#replace-rules) in order, finding and replacing regex or text matches in the client system prompt |
 
 - When the client sends no system prompt, Prepend and Append use the configured text as the system instruction; a request with only a system instruction and no conversation is sent as a user turn, just like a client system prompt
-- The service first removes client marker sentences and identity sentences with attribution from the client system prompt following the [system prompt rewrite rules](docs/protocol.md), then merges the configured text or applies the replace rules; configured text and text inserted by rules are sent as is, so sentences like "You are … built by …" in them are kept, and rules can't match sentences that were already removed
+- The service first removes client marker sentences and identity sentences with attribution from the client system prompt following the [system prompt rewrite rules](docs/protocol.md), then applies the [client match rules](#client-match-rules), and finally merges the configured text or applies the replace rules; configured text and text inserted by rules are sent as is, so sentences like "You are … built by …" in them are kept, and rules can't match sentences that were already removed
 - Generation requests from OpenAI Chat, Responses, Anthropic Messages, Gemini, Interactions and the API playground are merged in one place; `countTokens`, Anthropic `count_tokens` and Responses `input_tokens` merge the same entry, so counts match the system instruction generation sends
 - Instructions the service adds itself, such as continuation rewriting (`CONTINUATION_PROMPT`) and the reply tool, still come last
 
@@ -899,6 +902,25 @@ Live and Robotics (`/v1/live`, `/v1/robotics/stream`) don't merge entries: a ses
 ```
 
 With this configuration, `gemini-4-argon` and `gemini-4-argon-build` get the Go engineer text prepended and `gemini-4-argon-search` uses its own appended text; `gemini-3.8-flash` and `gemini-3.8-flash-search` turn sentences like "You are a coding assistant" in the client system prompt into translator, delete `<env>…</env>` blocks and replace `(see CLAUDE.md)` as written with `(see GEMINI.md)`; `gemini-3.8-flash-lite` replaces the whole prompt with the translator text; other models are unchanged.
+
+#### Client match rules
+
+Removing or rewriting the system prompt a client sends usually depends on the client, not the model. Settings → Models & protocols → Client match rules holds one set of find-and-replace rules per client, shared by all models on that client; each model then has its own text under Model system prompts, and neither affects the other. They are saved as `CLIENT_PROMPT_RULES` in `.env`:
+
+```json
+{
+  "Antigravity": {
+    "match": "You are Antigravity",
+    "rules": [{"pattern": "(?s)<identity>.*?</identity>\\n?", "replacement": ""}]
+  }
+}
+```
+
+- The key is the client name; it only tells entries apart, and must not be empty or duplicated after trimming. `match` is the identifying text: the client's rules apply when the original system prompt it sent (before marker sentences are removed) contains this text, ignoring case; when omitted or empty, they apply to every request with a system prompt
+- When a request matches several clients, they apply one after another in the order written. Rules are written as in [Replace rules](#replace-rules) and run on the whole system prompt after the service removes client marker and identity sentences; they are skipped when the request has no system prompt or nothing is left of it
+- The rules run before the model system prompts and never change text configured for a model; generation and counting use the same result, and Live and Robotics don't apply them
+- Adding a common client such as Antigravity, Claude Code, Codex or OpenCode in the console fills in its identifying text; if a client update changes that text, edit it to match the actual system prompt
+- The whole value is at most 1 MiB; the server validates it and compiles regexes on save, and an invalid one returns 400. `.env` and environment variables are written as for `MODEL_SYSTEM_PROMPTS`
 
 #### Replace rules
 

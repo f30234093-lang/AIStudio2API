@@ -67,7 +67,7 @@ ListModels: gemini-3.8-flash（主能力码含 48）
 | 思考强度或思考预算 | field 19 的 thinking level |
 
 - 上游请求只携带对话轮、系统提示、函数调用说明与思考强度；生成参数、结构化输出与安全设置使用助手的服务端设置
-- 系统提示是并入 `MODEL_SYSTEM_PROMPTS` 之后的系统指令：`-build` 型号先查 `<模型>-build`，再查基础模型；替换规则只改写客户端系统提示，助手的服务端系统提示词与上面的说明不变
+- 系统提示是套用 `CLIENT_PROMPT_RULES` 并入 `MODEL_SYSTEM_PROMPTS` 之后的系统指令：`-build` 型号先查 `<模型>-build`，再查基础模型；替换规则只改写客户端系统提示，助手的服务端系统提示词与上面的说明不变
 - 内联附件按官网对话面板上传，对话轮中以 Part field 18 `[mime, 上传路径, 文件名, 字节数]` 引用：文件名为 `attachment-<序号>`，序号按附件在 field 1 中的顺序从 1 开始；上传见“附件上传”
 - 附件与说明文件的上传与新建应用、开启新 trajectory 的请求（`ListAppletTrajectories`、`ListCodeAssistantOfflineGenerations`）同时进行
 

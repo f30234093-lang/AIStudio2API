@@ -56,6 +56,7 @@ var configKeys = [...]string{
 	"MODEL_CHANNELS",
 	"MODEL_ACCOUNTS",
 	"MODEL_SYSTEM_PROMPTS",
+	"CLIENT_PROMPT_RULES",
 	"HIDE_MODELS",
 	"GENERATE_CONTENT_ACCOUNTS",
 	"WAA_BACKEND",
@@ -191,6 +192,7 @@ type Config struct {
 	ModelChannels          string
 	ModelAccounts          string
 	ModelSystemPrompts     string
+	ClientPromptRules      string
 	WAABackend             string
 	MediaOutput            string
 	MediaBaseURL           string
@@ -319,6 +321,7 @@ var configSetters = map[string]func(*Config, string) error{
 	"MODEL_CHANNELS":           textSetter(func(c *Config) *string { return &c.ModelChannels }, strings.TrimSpace),
 	"MODEL_ACCOUNTS":           textSetter(func(c *Config) *string { return &c.ModelAccounts }, strings.TrimSpace),
 	"MODEL_SYSTEM_PROMPTS":     textSetter(func(c *Config) *string { return &c.ModelSystemPrompts }, strings.TrimSpace),
+	"CLIENT_PROMPT_RULES":      textSetter(func(c *Config) *string { return &c.ClientPromptRules }, strings.TrimSpace),
 	"API_KEY_ACCOUNTS":         textSetter(func(c *Config) *string { return &c.APIKeyAccounts }, strings.TrimSpace),
 	"WAA_BACKEND":              textSetter(func(c *Config) *string { return &c.WAABackend }, lowerTrim),
 	"MEDIA_OUTPUT":             textSetter(func(c *Config) *string { return &c.MediaOutput }, lowerTrim),
@@ -490,6 +493,10 @@ var configChecks = []configCheck{
 		_, err := ParseModelSystemPrompts(c.ModelSystemPrompts)
 		return err
 	}},
+	{[]string{"CLIENT_PROMPT_RULES"}, func(c Config) error {
+		_, err := ParseClientPromptRules(c.ClientPromptRules)
+		return err
+	}},
 	{[]string{"API_KEY_ACCOUNTS"}, func(c Config) error {
 		_, err := ParseAPIKeyAccounts(c.APIKeyAccounts, c.ProxyAPIKey)
 		return err
@@ -654,6 +661,7 @@ func (c Config) envValues() map[string]string {
 		"MODEL_CHANNELS":           c.ModelChannels,
 		"MODEL_ACCOUNTS":           c.ModelAccounts,
 		"MODEL_SYSTEM_PROMPTS":     c.ModelSystemPrompts,
+		"CLIENT_PROMPT_RULES":      c.ClientPromptRules,
 		"API_KEY_ACCOUNTS":         c.APIKeyAccounts,
 		"WAA_BACKEND":              c.WAABackend,
 		"MEDIA_OUTPUT":             c.MediaOutput,
@@ -847,7 +855,7 @@ type ModelSystemPrompt struct {
 	Rules []ModelSystemPromptRule `json:"rules,omitempty"`
 }
 
-// ModelSystemPromptRule 是替换方式下的一条查找替换规则：Literal 为假时 Pattern 是 Go RE2 正则，Replacement 中的 $1、${name} 引用捕获组；为真时按纯文本查找
+// ModelSystemPromptRule 是替换方式与客户端规则中的一条查找替换规则：Literal 为假时 Pattern 是 Go RE2 正则，Replacement 中的 $1、${name} 引用捕获组；为真时按纯文本查找
 type ModelSystemPromptRule struct {
 	Pattern     string `json:"pattern"`
 	Replacement string `json:"replacement"`
@@ -867,7 +875,7 @@ var SystemPromptModes = []string{"prepend", "append", "replace"}
 // WholeSystemPromptPattern 是匹配整段系统提示的正则，旧版写 text 的替换方式按它改写为一条规则
 const WholeSystemPromptPattern = `(?s)^.*$`
 
-// maxModelSystemPrompts 是 MODEL_SYSTEM_PROMPTS 的字节数上限，写入 .env 后的一行不超过 envLineLimit
+// maxModelSystemPrompts 是 MODEL_SYSTEM_PROMPTS 与 CLIENT_PROMPT_RULES 各自的字节数上限，写入 .env 后的一行不超过 envLineLimit
 const maxModelSystemPrompts = 1 << 20
 
 // errModelSystemPrompts 是 MODEL_SYSTEM_PROMPTS 不是所需 JSON 对象时的原因
@@ -882,40 +890,109 @@ func ParseModelSystemPrompts(value string) (map[string]ModelSystemPrompt, error)
 	if len(value) > maxModelSystemPrompts {
 		return nil, fmt.Errorf("MODEL_SYSTEM_PROMPTS 不能超过 1 MiB")
 	}
+	err := decodeEntries(value, errModelSystemPrompts, func(key string, entry modelSystemPromptEntry) error {
+		model := strings.TrimPrefix(strings.TrimSpace(key), "models/")
+		if model == "" {
+			return fmt.Errorf("MODEL_SYSTEM_PROMPTS 中的模型 ID 不能为空")
+		}
+		if _, exists := prompts[model]; exists {
+			return fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 重复", model)
+		}
+		prompt, err := modelSystemPrompt(model, entry)
+		prompts[model] = prompt
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return prompts, nil
+}
+
+// decodeEntries 按书写顺序解析 value 中 JSON 对象的各个键与值并交给 each，有未知字段、格式不符或对象之后还有内容时返回 invalid，each 出错时停止并返回该错误
+func decodeEntries[T any](value string, invalid error, each func(key string, entry T) error) error {
 	decoder := json.NewDecoder(strings.NewReader(value))
 	decoder.DisallowUnknownFields()
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return nil, errModelSystemPrompts
+		return invalid
 	}
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errModelSystemPrompts, err)
+			return fmt.Errorf("%w: %v", invalid, err)
 		}
-		var entry modelSystemPromptEntry
+		var entry T
 		if err := decoder.Decode(&entry); err != nil {
-			return nil, fmt.Errorf("%w: %v", errModelSystemPrompts, err)
+			return fmt.Errorf("%w: %v", invalid, err)
 		}
-		model := strings.TrimPrefix(strings.TrimSpace(token.(string)), "models/")
-		if model == "" {
-			return nil, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中的模型 ID 不能为空")
+		if err := each(token.(string), entry); err != nil {
+			return err
 		}
-		if _, exists := prompts[model]; exists {
-			return nil, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 重复", model)
-		}
-		prompt, err := modelSystemPrompt(model, entry)
-		if err != nil {
-			return nil, err
-		}
-		prompts[model] = prompt
 	}
 	if _, err := decoder.Token(); err != nil {
-		return nil, fmt.Errorf("%w: %v", errModelSystemPrompts, err)
+		return fmt.Errorf("%w: %v", invalid, err)
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errModelSystemPrompts
+		return invalid
 	}
-	return prompts, nil
+	return nil
+}
+
+// ClientPromptRules 是 CLIENT_PROMPT_RULES 中一个客户端的识别文字与查找替换规则，Match 为空时对所有带系统提示的请求套用
+type ClientPromptRules struct {
+	Client string                  `json:"-"`
+	Match  string                  `json:"match,omitempty"`
+	Rules  []ModelSystemPromptRule `json:"rules"`
+}
+
+// errClientPromptRules 是 CLIENT_PROMPT_RULES 不是所需 JSON 对象时的原因
+var errClientPromptRules = errors.New("CLIENT_PROMPT_RULES 必须是以客户端名称为键、值含 match 与 rules 的 JSON 对象")
+
+// ParseClientPromptRules 按书写顺序解析 JSON 对象形式的 CLIENT_PROMPT_RULES：键为客户端名称，去掉首尾空白后不能为空或重复；值的 match 为识别文字，去掉首尾空白，可以省略；rules 与 MODEL_SYSTEM_PROMPTS 替换方式的规则相同，可以没有规则
+func ParseClientPromptRules(value string) ([]ClientPromptRules, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	if len(value) > maxModelSystemPrompts {
+		return nil, fmt.Errorf("CLIENT_PROMPT_RULES 不能超过 1 MiB")
+	}
+	var clients []ClientPromptRules
+	err := decodeEntries(value, errClientPromptRules, func(key string, entry ClientPromptRules) error {
+		entry.Client, entry.Match = strings.TrimSpace(key), strings.TrimSpace(entry.Match)
+		if entry.Client == "" {
+			return fmt.Errorf("CLIENT_PROMPT_RULES 中的客户端名称不能为空")
+		}
+		if slices.ContainsFunc(clients, func(client ClientPromptRules) bool { return client.Client == entry.Client }) {
+			return fmt.Errorf("CLIENT_PROMPT_RULES 中客户端 %s 重复", entry.Client)
+		}
+		switch number, err := invalidPromptRule(entry.Rules); {
+		case err != nil:
+			return fmt.Errorf("CLIENT_PROMPT_RULES 中客户端 %s 的第 %d 条规则不是有效的正则表达式: %v", entry.Client, number, err)
+		case number > 0:
+			return fmt.Errorf("CLIENT_PROMPT_RULES 中客户端 %s 的第 %d 条规则 pattern 不能为空", entry.Client, number)
+		}
+		clients = append(clients, entry)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return clients, nil
+}
+
+// invalidPromptRule 返回第一条无效规则从 1 开始的序号：pattern 为空时错误为 nil，正则不能编译时为编译错误；全部有效时序号为 0
+func invalidPromptRule(rules []ModelSystemPromptRule) (int, error) {
+	for index, rule := range rules {
+		if rule.Pattern == "" {
+			return index + 1, nil
+		}
+		if rule.Literal {
+			continue
+		}
+		if _, err := regexp.Compile(rule.Pattern); err != nil {
+			return index + 1, err
+		}
+	}
+	return 0, nil
 }
 
 // modelSystemPrompt 校验 MODEL_SYSTEM_PROMPTS 中模型 model 的一项并返回规范后的配置
@@ -940,16 +1017,11 @@ func modelSystemPrompt(model string, entry modelSystemPromptEntry) (ModelSystemP
 	if len(entry.Rules) == 0 {
 		return ModelSystemPrompt{Mode: mode, Rules: []ModelSystemPromptRule{{Pattern: WholeSystemPromptPattern, Replacement: strings.ReplaceAll(text, "$", "$$")}}}, nil
 	}
-	for index, rule := range entry.Rules {
-		if rule.Pattern == "" {
-			return ModelSystemPrompt{}, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 的第 %d 条规则 pattern 不能为空", model, index+1)
-		}
-		if rule.Literal {
-			continue
-		}
-		if _, err := regexp.Compile(rule.Pattern); err != nil {
-			return ModelSystemPrompt{}, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 的第 %d 条规则不是有效的正则表达式: %v", model, index+1, err)
-		}
+	switch number, err := invalidPromptRule(entry.Rules); {
+	case err != nil:
+		return ModelSystemPrompt{}, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 的第 %d 条规则不是有效的正则表达式: %v", model, number, err)
+	case number > 0:
+		return ModelSystemPrompt{}, fmt.Errorf("MODEL_SYSTEM_PROMPTS 中模型 %s 的第 %d 条规则 pattern 不能为空", model, number)
 	}
 	return ModelSystemPrompt{Mode: mode, Rules: entry.Rules}, nil
 }
@@ -1095,7 +1167,7 @@ func ValidateProxy(value string) error {
 	return nil
 }
 
-// envLineLimit 是 .env 中一行的字节数上限，容纳写成一行带引号的 MODEL_SYSTEM_PROMPTS
+// envLineLimit 是 .env 中一行的字节数上限，容纳写成一行带引号的 MODEL_SYSTEM_PROMPTS 或 CLIENT_PROMPT_RULES
 const envLineLimit = 8 << 20
 
 // readEnvFile 读取 env 文件中的配置键

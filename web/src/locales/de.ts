@@ -679,9 +679,27 @@ export const messages: Record<TranslationKey, string> = {
     'Fügt einen Regex ein, der den ganzen Systemprompt erfasst, sodass der Ersatz an seine Stelle tritt',
   'models.systemPromptSaved': 'Systemprompt gespeichert und aktiv',
   'models.systemPromptCleared': 'Systemprompt entfernt und aktiv',
+  'settings.clientPromptRules': 'Client-Regeln',
+  'settings.clientPromptRulesHelp':
+    'Such- und Ersetzungsregeln je verbundenem Client, gemeinsam für alle Modelle dieses Clients, um dessen Systemprompt zu kürzen oder umzuschreiben. Sie laufen vor den Systemprompts der Modelle und ändern nie den für ein Modell konfigurierten Text',
+  'settings.clientPromptRulesInvalid':
+    'Kein gültiger Wert: nötig ist ein JSON-Objekt mit Clientnamen als Schlüsseln, dessen Werte match und rules enthalten',
+  'settings.clientPromptName': 'Clientname',
+  'settings.clientPromptNamePlaceholder': 'Clientname, z. B. Antigravity',
+  'settings.clientPromptAll': 'Alle Clients',
+  'settings.clientPromptMatch': 'Erkennungstext',
+  'settings.clientPromptMatchPlaceholder':
+    'Text, der immer im Systemprompt des Clients steht, z. B. You are Antigravity',
+  'settings.clientPromptMatchHelp':
+    'Die folgenden Regeln laufen, wenn der ursprüngliche Systemprompt des Clients diesen Text enthält; Groß- und Kleinschreibung spielt keine Rolle',
+  'settings.clientPromptMatchEmpty':
+    'Kein Erkennungstext: Die folgenden Regeln laufen bei jeder Anfrage mit Systemprompt',
+  'settings.clientPromptNoRules': 'Noch keine Regeln; der Systemprompt bleibt unverändert',
+  'settings.clientPromptSyntaxHelp':
+    'Sucht und ersetzt Regel für Regel der Reihe nach; ein leerer Ersatz löscht Treffer. Regex-Regeln nutzen die Go-RE2-Syntax; im Ersatz stehen $1 und ${name} für Erfassungsgruppen und $$ für ein $. Textregeln suchen den Text genau wie geschrieben. Die Regeln laufen auf dem Systemprompt, nachdem der Dienst Identitätssätze des Clients entfernt hat, und entfallen bei Anfragen ohne Systemprompt. Der Server prüft Regexe beim Speichern',
   'settings.modelSystemPrompts': 'Systemprompts der Modelle',
   'settings.modelSystemPromptsHelp':
-    'Einträge nach Modell-ID oder Muster mit *. Davor und Danach enthalten Text, Ersetzen enthält Such- und Ersetzungsregeln; Texte und Ersatz lassen sich aus .md-Dateien füllen. Jedes Modell nutzt einen Eintrag: zuerst die genaue ID, dann das genaueste Muster. Einzelne Modelle lassen sich auch in den Modelldetails bearbeiten',
+    'Einträge nach Modell-ID oder Muster mit *, eingefügt nach den Client-Regeln. Für eine einzelne .md mit Modellrolle und Projektregeln eignet sich Davor: Ist der Identitätsabschnitt des Clients entfernt, steht sie ganz oben im Systemprompt. Danach setzt sie hinter den Systemprompt des Clients, Ersetzen enthält Such- und Ersetzungsregeln nur für dieses Modell. Jedes Modell nutzt einen Eintrag: zuerst die genaue ID, dann das genaueste Muster. Einzelne Modelle lassen sich auch in den Modelldetails bearbeiten',
   'settings.modelSystemPromptsInvalid':
     'Kein gültiger Wert: Ein JSON-Objekt ist nötig, und mode muss prepend, append oder replace sein',
   'settings.systemPromptKey': 'Modell-ID oder Muster',
