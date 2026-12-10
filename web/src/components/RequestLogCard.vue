@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { api, ApiError } from '@/api'
+import { useSecondClock } from '@/elapsed'
 import { channelLabelKey, useI18n, type TranslationKey } from '@/i18n'
 import {
   byteLength,
@@ -31,19 +32,8 @@ const { duration } = useUsageFormat()
 const request = computed(() => props.row.entry.request!)
 const running = computed(() => request.value.state === 'running')
 
-// now 是运行中请求每秒更新的当前时间
-const now = ref(Date.now())
-let ticker: number | undefined
-watch(
-  running,
-  (active) => {
-    window.clearInterval(ticker)
-    ticker = active ? window.setInterval(() => (now.value = Date.now()), 1000) : undefined
-    now.value = Date.now()
-  },
-  { immediate: true },
-)
-onUnmounted(() => window.clearInterval(ticker))
+// now 是请求运行期间每秒刷新的毫秒时刻
+const now = useSecondClock(() => running.value)
 
 // runningSeconds 是运行中请求自开始起经过的秒数
 const runningSeconds = computed(() =>
@@ -597,7 +587,8 @@ const bodyParts = computed(() =>
 }
 .request-step {
   overflow: hidden;
-  margin: 2px 0 0;
+  margin: 0;
+  border-top: 2px solid transparent;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -607,11 +598,12 @@ const bodyParts = computed(() =>
 .request-metrics {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 6px;
-  margin-top: 2px;
+  gap: 4px 6px;
+  border-top: 2px solid transparent;
 }
 .request-error {
-  margin: 2px 0 0;
+  margin: 0;
+  border-top: 2px solid transparent;
 }
 /* request-error-summary 为卡片上的错误或拦截原因，单行截断，悬停或展开详情看全文 */
 .request-error-summary {
@@ -624,10 +616,10 @@ const bodyParts = computed(() =>
   white-space: pre-wrap;
 }
 .request-details {
-  margin: 6px 0 4px;
+  margin: 4px 0;
   padding: 8px 12px;
   border-left: 1px solid var(--color-line);
-  background: color-mix(in oklab, var(--color-panel) 70%, transparent);
+  background: color-mix(in oklab, var(--color-panel) 70%, var(--color-canvas));
   color: var(--color-gray-400);
   font-size: 13px;
 }
@@ -702,7 +694,7 @@ const bodyParts = computed(() =>
   transition: background-color 120ms ease;
 }
 .attempt-toggle:hover {
-  background: color-mix(in oklab, var(--color-line) 40%, transparent);
+  background: color-mix(in oklab, var(--color-line) 40%, var(--color-panel));
 }
 .attempt-toggle .request-timeline-source {
   max-width: 9rem;
@@ -738,7 +730,7 @@ const bodyParts = computed(() =>
   white-space: nowrap;
 }
 .attempt-events {
-  margin: 4px 0 6px;
+  margin: 4px 0;
   padding-left: 12px;
   border-left: 1px solid var(--color-line);
 }
@@ -759,7 +751,7 @@ const bodyParts = computed(() =>
 }
 .request-section-toggle:hover {
   color: var(--color-fg);
-  background: color-mix(in oklab, var(--color-line) 40%, transparent);
+  background: color-mix(in oklab, var(--color-line) 40%, var(--color-panel));
 }
 .request-section-toggle:focus-visible {
   outline: 1px solid var(--color-blue-400);
@@ -780,7 +772,7 @@ const bodyParts = computed(() =>
   background: var(--color-canvas);
   border: 1px solid var(--color-line);
   border-radius: 4px;
-  margin: 4px 0 6px;
+  margin: 4px 0;
   white-space: pre;
 }
 .request-body-note {

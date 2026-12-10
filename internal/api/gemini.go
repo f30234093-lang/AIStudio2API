@@ -162,6 +162,7 @@ type geminiTranscriptionConfig struct {
 type geminiImageConfig struct {
 	AspectRatio string `json:"aspectRatio"`
 	ImageSize   string `json:"imageSize"`
+	Background  string `json:"background"`
 	// Delivery 是 responseFormat.image 的交付方式，URI 时图片上传为文件
 	Delivery string `json:"delivery"`
 }
@@ -229,6 +230,7 @@ var geminiResponseFormatValues = map[string]string{
 	"IMAGE_SIZE_ONE_K":                "1K",
 	"IMAGE_SIZE_TWO_K":                "2K",
 	"IMAGE_SIZE_FOUR_K":               "4K",
+	"IMAGE_SIZE_EIGHT_K":              "8K",
 }
 
 // geminiResponseFormatValue 把 responseFormat 枚举名换成上游取值，其他值原样返回
@@ -391,7 +393,7 @@ func (s *server) handleGeminiModel(w http.ResponseWriter, r *http.Request) {
 }
 
 // geminiServedMethods 是本服务以 Gemini API 形式提供的模型方法
-var geminiServedMethods = []string{"generateContent", "countTokens", "createCachedContent", "embedContent", "batchEmbedContents", "predict", "predictLongRunning", "createDecision"}
+var geminiServedMethods = []string{"generateContent", "countTokens", "createCachedContent", "embedContent", "batchEmbedContents", "predict", "predictLongRunning", "createDecision", "bidiGenerateContent"}
 
 func geminiModelObject(model aistudio.Model) map[string]any {
 	methods := make([]string, 0, len(model.Methods))
@@ -757,7 +759,13 @@ func (request geminiRequest) toGenerateRequest(id string, model string) (aistudi
 			}
 			systemMedia = append(systemMedia, media...)
 			if len(contents) == 0 {
-				system = append(system, texts...)
+				if len(texts) > 0 {
+					joined := strings.Join(texts, "\n")
+					if len(system) > 0 {
+						joined = "\n" + joined
+					}
+					system = append(system, joined)
+				}
 			} else if len(texts) > 0 {
 				reminders = addSystemReminder(contents, reminders, strings.Join(texts, "\n"))
 			}
@@ -799,6 +807,9 @@ func (request geminiRequest) toGenerateRequest(id string, model string) (aistudi
 	}
 	if image := request.GenerationConfig.ImageConfig; image != nil {
 		config.ImageConfig = &aistudio.ImageConfig{AspectRatio: image.AspectRatio, ImageSize: image.ImageSize}
+		if config.ImageConfig.Background, err = imageBackground(image.Background); err != nil {
+			return aistudio.GenerateRequest{}, fmt.Errorf("generationConfig.imageConfig: %w", err)
+		}
 	}
 	config.SpeechConfig, err = mapGeminiSpeechConfig(request.GenerationConfig.SpeechConfig)
 	if err != nil {
@@ -815,7 +826,22 @@ func (request geminiRequest) toGenerateRequest(id string, model string) (aistudi
 			}
 		}
 		if image := format.Image; image != nil {
-			config.ImageConfig = &aistudio.ImageConfig{AspectRatio: geminiResponseFormatValue(image.AspectRatio), ImageSize: geminiResponseFormatValue(image.ImageSize)}
+			if config.ImageConfig == nil {
+				config.ImageConfig = &aistudio.ImageConfig{}
+			}
+			if value := geminiResponseFormatValue(image.AspectRatio); value != "" {
+				config.ImageConfig.AspectRatio = value
+			}
+			if value := geminiResponseFormatValue(image.ImageSize); value != "" {
+				config.ImageConfig.ImageSize = value
+			}
+			background, err := imageBackground(image.Background)
+			if err != nil {
+				return aistudio.GenerateRequest{}, fmt.Errorf("generationConfig.responseFormat.image: %w", err)
+			}
+			if background != "" {
+				config.ImageConfig.Background = background
+			}
 		}
 		if video := format.Video; video != nil {
 			seconds, err := videoDurationSeconds(video.Duration)
@@ -872,6 +898,9 @@ func (config geminiGenerationConfig) audioFormat() (*outputAudioFormat, error) {
 				if mimeType, ok = geminiAudioMIMETypes[name]; !ok {
 					return nil, fmt.Errorf("generationConfig.responseFormat.audio.mimeType %q is not supported", audio.MIMEType)
 				}
+			}
+			if err := validateAudioFormat(audio.SampleRate, audio.BitRate); err != nil {
+				return nil, fmt.Errorf("generationConfig.responseFormat.audio %w", err)
 			}
 			return &outputAudioFormat{MIME: mimeType, SampleRate: audio.SampleRate, BitRate: audio.BitRate}, nil
 		}
@@ -1389,8 +1418,8 @@ func (s *server) handleGeminiGenerate(w http.ResponseWriter, r *http.Request, re
 		s.streamGemini(w, r, request, candidates, output)
 		return
 	}
-	results, err := candidates.run(func(_ int, events <-chan aistudio.Event) (generationResult, error) {
-		result, err := consumeEvents(candidates.ctx, events)
+	results, err := candidates.run(func(_ int, stream eventStream) (generationResult, error) {
+		result, err := collectStreamEvents(candidates.ctx, stream, nil, false)
 		if err == nil && output.audio != nil {
 			err = result.convertAudio(*output.audio)
 		}
@@ -1661,7 +1690,10 @@ func geminiGroundingMetadata(metadata aistudio.GroundingMetadata) map[string]any
 			if support.Segment.Text != "" {
 				segment["text"] = support.Segment.Text
 			}
-			value := map[string]any{"segment": segment, "groundingChunkIndices": support.ChunkIndices}
+			value := map[string]any{"segment": segment}
+			if len(support.ChunkIndices) > 0 {
+				value["groundingChunkIndices"] = support.ChunkIndices
+			}
 			if support.Origin != "" {
 				value["origin"] = support.Origin
 			}
@@ -1692,34 +1724,20 @@ func geminiGroundingMetadata(metadata aistudio.GroundingMetadata) map[string]any
 	return output
 }
 
+var geminiUpperReasons = map[string]bool{
+	"max_tokens": true, "language": true, "other": true, "malformed_function_call": true,
+	"unexpected_tool_call": true, "too_many_tool_calls": true, "image_other": true,
+	"no_image": true, "missing_thought_signature": true, "malformed_response": true, "continuation": true,
+}
+
 func geminiFinishReason(reason string) string {
-	switch reason {
-	case "", "stop", "stop_sequence":
+	switch {
+	case reason == "", reason == "stop", reason == "stop_sequence":
 		return "STOP"
-	case "unspecified":
+	case reason == "unspecified":
 		return "FINISH_REASON_UNSPECIFIED"
-	case "max_tokens":
-		return "MAX_TOKENS"
-	case "language":
-		return "LANGUAGE"
-	case "other":
-		return "OTHER"
-	case "malformed_function_call":
-		return "MALFORMED_FUNCTION_CALL"
-	case "unexpected_tool_call":
-		return "UNEXPECTED_TOOL_CALL"
-	case "too_many_tool_calls":
-		return "TOO_MANY_TOOL_CALLS"
-	case "image_other":
-		return "IMAGE_OTHER"
-	case "no_image":
-		return "NO_IMAGE"
-	case "missing_thought_signature":
-		return "MISSING_THOUGHT_SIGNATURE"
-	case "malformed_response":
-		return "MALFORMED_RESPONSE"
-	case "continuation":
-		return "CONTINUATION"
+	case geminiUpperReasons[reason]:
+		return strings.ToUpper(reason)
 	}
 	if name, ok := strings.CutPrefix(reason, "provider_"); ok && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz_") == "" {
 		return strings.ToUpper(name)
@@ -1861,14 +1879,33 @@ func (stream *geminiStream) write(value map[string]any) error {
 	return stream.writeJSON(data)
 }
 
-// geminiTextChunk 返回只含一段正文的流式响应块，usage 与 turnToken 为空时省略，字节与按官方字段顺序编码的同一对象相同
-func geminiTextChunk(index int, text, model, responseID, turnToken string, usage *aistudio.Usage) ([]byte, error) {
-	chunk := appendJSONString(append(make([]byte, 0, 256+len(text)), `{"candidates":[{"content":{"parts":[{"text":`...), text)
+// geminiTextChunk 返回只含一个文本 Part 的流式响应块；Part 只含 text、thought 与 thoughtSignature 时成立，否则 ok 为 false；usage 与 turnToken 为空时省略，字节与按官方字段顺序编码的同一对象相同
+func geminiTextChunk(index int, part map[string]any, model, responseID, turnToken string, usage *aistudio.Usage) (chunk []byte, ok bool, err error) {
+	text, textual := part["text"].(string)
+	thought, thinking := part["thought"].(bool)
+	signature, signed := part["thoughtSignature"].(string)
+	keys := 1
+	if thinking {
+		keys++
+	}
+	if signed {
+		keys++
+	}
+	if !textual || len(part) != keys {
+		return nil, false, nil
+	}
+	chunk = appendJSONString(append(make([]byte, 0, 256+len(text)+len(signature)), `{"candidates":[{"content":{"parts":[{"text":`...), text)
+	if thinking {
+		chunk = strconv.AppendBool(append(chunk, `,"thought":`...), thought)
+	}
+	if signed {
+		chunk = appendJSONString(append(chunk, `,"thoughtSignature":`...), signature)
+	}
 	chunk = append(strconv.AppendInt(append(chunk, `}],"role":"model"},"index":`...), int64(index), 10), "}]"...)
 	if usage != nil {
 		metadata, err := json.Marshal(geminiUsage(usage))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		chunk = append(append(chunk, `,"usageMetadata":`...), metadata...)
 	}
@@ -1877,7 +1914,7 @@ func geminiTextChunk(index int, text, model, responseID, turnToken string, usage
 	if turnToken != "" {
 		chunk = appendJSONString(append(chunk, `,"turnToken":`...), turnToken)
 	}
-	return append(chunk, '}'), nil
+	return append(chunk, '}'), true, nil
 }
 
 // writeJSON 写出一个已编码的响应块
@@ -1938,8 +1975,8 @@ func (s *server) streamGemini(w http.ResponseWriter, r *http.Request, request ai
 	}
 	defer stream.close()
 	write := stream.write
-	finalParts := make([][]any, len(candidates.events))
-	results, err := candidates.run(func(index int, events <-chan aistudio.Event) (generationResult, error) {
+	finalParts := make([][]any, len(candidates.streams))
+	results, err := candidates.run(func(index int, source eventStream) (generationResult, error) {
 		send := func(event aistudio.Event) error {
 			if !event.HasContent() {
 				return nil
@@ -1957,11 +1994,11 @@ func (s *server) streamGemini(w http.ResponseWriter, r *http.Request, request ai
 			if event.FrameUsage != nil {
 				usage = output.cache.usage(event.FrameUsage)
 			}
-			if text, ok := part["text"].(string); ok && len(part) == 1 {
-				chunk, err := geminiTextChunk(index, text, cmp.Or(event.ProviderModel, request.Model), cmp.Or(event.ResponseID, request.ID), event.TurnToken, usage)
-				if err != nil {
-					return err
-				}
+			chunk, ok, err := geminiTextChunk(index, part, cmp.Or(event.ProviderModel, request.Model), cmp.Or(event.ResponseID, request.ID), event.TurnToken, usage)
+			if err != nil {
+				return err
+			}
+			if ok {
 				return stream.writeJSON(chunk)
 			}
 			candidate := map[string]any{"index": index, "content": map[string]any{"role": "model", "parts": []any{part}}}
@@ -1975,7 +2012,7 @@ func (s *server) streamGemini(w http.ResponseWriter, r *http.Request, request ai
 			return write(frame)
 		}
 		buffered := false
-		result, err := collectStreamEvents(candidates.ctx, events, func(event aistudio.Event) error {
+		result, err := collectStreamEvents(candidates.ctx, source, func(event aistudio.Event) error {
 			if audio := output.audio; audio != nil && audioEvent(event) {
 				if output.delivery.audio || !audio.streams(*event.InlineData) {
 					buffered = true

@@ -135,17 +135,24 @@ func (admin *runtimeAdmin) Status(context.Context) (api.AdminStatus, error) {
 	return status, nil
 }
 
-// Accounts 返回各账户的状态，无法载入的账户目录列为不可用，原因写明出错的文件
-func (admin *runtimeAdmin) Accounts(context.Context) ([]api.AdminAccount, error) {
-	statuses := admin.pool.Status()
+// adminAccountsSnapshot 返回账户池脱敏状态与 store 中无法载入的账户目录
+func adminAccountsSnapshot(pool *aistudio.AccountPool, store *aistudio.AccountStore) []api.AdminAccount {
+	statuses := pool.AdminStatus()
 	accounts := make([]api.AdminAccount, 0, len(statuses))
 	for _, status := range statuses {
 		accounts = append(accounts, adminAccountDTO(status))
 	}
-	for _, failure := range admin.store.Failures() {
-		accounts = append(accounts, api.AdminAccount{ID: failure.ID, Label: failure.ID, State: string(aistudio.AccountUnavailable), Models: []string{}, Message: failure.Err.Error()})
+	if store != nil {
+		for _, failure := range store.Failures() {
+			accounts = append(accounts, api.AdminAccount{ID: failure.ID, Label: failure.ID, State: string(aistudio.AccountUnavailable), Models: []string{}, CallableModels: []string{}, Message: failure.Err.Error()})
+		}
 	}
-	return accounts, nil
+	return accounts
+}
+
+// Accounts 返回各账户的状态，无法载入的账户目录列为不可用，原因写明出错的文件
+func (admin *runtimeAdmin) Accounts(context.Context) ([]api.AdminAccount, error) {
+	return adminAccountsSnapshot(admin.pool, admin.store), nil
 }
 
 // AccountExits 并发查询各账户出口代理的公网 IP 与地理位置，每个代理一行，查询失败的代理带原因
@@ -208,11 +215,11 @@ func (admin *runtimeAdmin) CreateAccount(ctx context.Context, input api.AccountC
 	}
 	environment := admin.accountEnvironment(ctx, admin.effectiveProxy(accountConfig.Proxy), input.Locale, timezone)()
 	accountConfig.Locale, accountConfig.Timezone = environment.Locale, environment.Timezone
-	directory, err := os.MkdirTemp("", "aistudio2api-account-login-*")
+	directory, cleanupLoginDir, err := camoufoxnative.CreateLoginTempDir()
 	if err != nil {
-		return api.AdminAccount{}, fmt.Errorf("创建隔离登录目录: %w", err)
+		return api.AdminAccount{}, err
 	}
-	defer os.RemoveAll(directory)
+	defer func() { _ = cleanupLoginDir() }()
 	startedAt := time.Now()
 	defer func() {
 		if err != nil {
@@ -278,6 +285,9 @@ func (admin *runtimeAdmin) CreateAccount(ctx context.Context, input api.AccountC
 	if result.Saved {
 		if result.VerificationError != "" {
 			admin.requests.logStage(savedLabel, "WARN", api.LogStage{Name: "账户添加"}, "账户验证核对失败", "error", result.VerificationError)
+		} else if result.VerificationPending && savedID != "" && ctx.Err() == nil {
+			reportAccountVerifyStep(ctx, "verifying")
+			_, _ = admin.checkAccountVerification(ctx, api.LogStage{Name: "账户添加", Step: 3, Steps: 3}, savedLabel, savedID, aistudio.StorageState{})
 		}
 		target, done := admin.accountCommit()
 		created, err = target.account(savedID)
@@ -433,7 +443,7 @@ func (admin *runtimeAdmin) readCookieBrowser(ctx context.Context, browser *api.C
 	if err != nil {
 		return nil, err
 	}
-	browser.DeviceBound = deviceBoundSession(state)
+	browser.DeviceBound = state.DeviceBoundSession()
 	return chromeauth.DiscoverCookieAccounts(ctx, &state, admin.effectiveProxy(proxy))
 }
 
@@ -443,7 +453,8 @@ func (admin *runtimeAdmin) DiscoverCookieAccounts(ctx context.Context, input api
 	if err != nil {
 		return nil, &adminOperationError{status: http.StatusBadRequest, code: "invalid_cookies", message: err.Error()}
 	}
-	accounts, err := chromeauth.DiscoverCookieAccounts(ctx, &state, admin.effectiveProxy(input.Proxy))
+	effectiveProxy := admin.effectiveProxy(input.Proxy)
+	accounts, err := chromeauth.DiscoverCookieAccounts(ctx, &state, effectiveProxy)
 	if errors.Is(err, chromeauth.ErrSignedOut) {
 		return nil, &adminOperationError{status: http.StatusBadRequest, code: "signed_out", message: err.Error()}
 	}
@@ -451,12 +462,7 @@ func (admin *runtimeAdmin) DiscoverCookieAccounts(ctx context.Context, input api
 		admin.requests.log("auth", "ERROR", "识别 Cookie 中的账户失败", "error", err)
 		return nil, invalidAccount(err)
 	}
-	return cookieAccountEntries(api.CookieBrowser{DeviceBound: deviceBoundSession(state)}, accounts, admin.pool.Status()), nil
-}
-
-// deviceBoundSession 表示 Cookie 带 __Secure-1PSIDRTS，会话绑定签发它的设备
-func deviceBoundSession(state aistudio.StorageState) bool {
-	return state.HasBoundCookie()
+	return cookieAccountEntries(api.CookieBrowser{DeviceBound: state.DeviceBoundSession()}, accounts, admin.pool.Status()), nil
 }
 
 // cookieAccountEntries 以 template 为模板为每个会话账户生成一项，按账户池状态 statuses 标记已导入、需要重新登录与服务受限的账户，没有账户时只返回 template
@@ -663,6 +669,9 @@ func (admin *runtimeAdmin) ImportAccountState(ctx context.Context, input api.Acc
 	if _, err := aistudio.NewSigner().Authorization(input.StorageState); err != nil {
 		return api.AdminAccount{}, invalidAccount(fmt.Errorf("认证状态无法用于 AI Studio: %w", err))
 	}
+	if input.RenewalToken == "" && input.StorageState.HasBoundSessionCookie() {
+		input.StorageState.MarkDeviceBound()
+	}
 	email := accountConfig.Label
 	if extension, exists, err := input.StorageState.AuthExtension(); err != nil {
 		return api.AdminAccount{}, invalidAccount(err)
@@ -699,8 +708,12 @@ func (admin *runtimeAdmin) ImportAccountState(ctx context.Context, input api.Acc
 		}
 	}
 	account, err := target.upsertAccount(ctx, email, accountConfig, input.StorageState, fingerprintDirectory)
-	if err == nil && input.RenewalToken != "" {
-		err = target.savePairingRenewal(account.ID, input.RenewalToken)
+	if err == nil {
+		if input.RenewalToken != "" {
+			err = target.savePairingRenewal(account.ID, input.RenewalToken)
+		} else {
+			_ = removePairingRenewal(account.Directory)
+		}
 	}
 	done()
 	if err != nil {
@@ -775,6 +788,7 @@ func (admin *runtimeAdmin) updateImportedAccount(
 	if err := replaceAccountState(lease, state, fingerprintDirectory); err != nil {
 		return nil, errors.Join(err, lease.Release())
 	}
+	_ = removePairingRenewal(account.Directory)
 	if err := setImportedAccountConfig(lease, authUser, defaultNote, admin.workers.prepareUpdate); err != nil {
 		return nil, errors.Join(err, lease.Release())
 	}
@@ -1103,11 +1117,11 @@ func (admin *runtimeAdmin) LoginAccount(ctx context.Context, accountID string, v
 	if err != nil {
 		return api.AdminAccount{}, accountOperationError(err)
 	}
-	directory, err := os.MkdirTemp("", "aistudio2api-account-login-*")
+	directory, cleanupLoginDir, err := camoufoxnative.CreateLoginTempDir()
 	if err != nil {
-		return api.AdminAccount{}, fmt.Errorf("创建隔离登录目录: %w", err)
+		return api.AdminAccount{}, err
 	}
-	defer os.RemoveAll(directory)
+	defer func() { _ = cleanupLoginDir() }()
 	if err := camoufoxnative.PersistAccountFingerprint(account.Directory, directory); err != nil {
 		return api.AdminAccount{}, err
 	}
@@ -1165,6 +1179,9 @@ func (admin *runtimeAdmin) LoginAccount(ctx context.Context, accountID string, v
 	if result.Saved {
 		if result.VerificationError != "" {
 			admin.requests.logStage(label, "WARN", api.LogStage{Name: "账户登录"}, "账户验证核对失败", "error", result.VerificationError)
+		} else if result.VerificationPending && ctx.Err() == nil {
+			reportAccountVerifyStep(ctx, "verifying")
+			_, _ = admin.checkAccountVerification(ctx, api.LogStage{Name: "账户登录", Step: 3, Steps: 3}, label, accountID, aistudio.StorageState{})
 		}
 		target, done := admin.accountCommit()
 		saved, err = target.account(accountID)
@@ -1183,7 +1200,7 @@ func (admin *runtimeAdmin) LoginAccount(ctx context.Context, accountID string, v
 	return saved, nil
 }
 
-// VerifyAccount 打开停在官网验证页的 Camoufox 窗口供用户完成验证，并在页面变化或定时自动再核对，验证通过后自动关闭窗口恢复就绪
+// VerifyAccount 打开停在官网验证页的 Camoufox 窗口供用户完成验证，并在页面变化、定时或用户关闭窗口时再核对，验证通过后恢复就绪
 func (admin *runtimeAdmin) VerifyAccount(ctx context.Context, accountID string, view *camoufoxnative.LiveView) (_ api.AdminAccount, err error) {
 	account, err := admin.pool.Account(accountID)
 	if err != nil {
@@ -1232,6 +1249,12 @@ func (admin *runtimeAdmin) VerifyAccount(ctx context.Context, accountID string, 
 	})
 	if err != nil {
 		return api.AdminAccount{}, err
+	}
+	if pending && ctx.Err() == nil {
+		reportAccountVerifyStep(ctx, "verifying")
+		if needVerify, checkErr := admin.checkAccountVerification(ctx, api.LogStage{Name: "账户验证", Step: 2, Steps: 2}, label, accountID, aistudio.StorageState{}); checkErr == nil {
+			pending = needVerify
+		}
 	}
 	target, done := admin.accountCommit()
 	current, err := target.account(accountID)
@@ -1327,7 +1350,11 @@ func (admin *runtimeAdmin) syncVerifiedCookies(ctx context.Context, accountID st
 	if err != nil {
 		return err
 	}
-	previous := lease.Account().StorageState.Cookies
+	currentState, err := lease.CachedStorageState()
+	if err != nil {
+		return errors.Join(err, lease.Release())
+	}
+	previous := currentState.Cookies
 	if slices.Equal(previous, updated.Cookies) {
 		return lease.Release()
 	}
@@ -1375,6 +1402,7 @@ func (admin *runtimeAdmin) saveLogin(ctx context.Context, accountID string, stat
 	if err := replaceAccountState(lease, state, fingerprintDirectory); err != nil {
 		return nil, errors.Join(err, lease.Release())
 	}
+	_ = removePairingRenewal(account.Directory)
 	if err := setImportedAccountConfig(lease, 0, "", admin.workers.prepareUpdate); err != nil {
 		return nil, errors.Join(err, lease.Release())
 	}
@@ -1582,18 +1610,15 @@ func (admin *runtimeAdmin) publishRuntimeSnapshot(ctx context.Context) api.Admin
 	defer admin.publishMu.Unlock()
 	status, _ := admin.Status(ctx)
 	models, _ := admin.CatalogModels(ctx)
-	accounts, _ := admin.Accounts(ctx)
 	admin.requests.publish(api.AdminEvent{Type: "status", Data: status})
 	admin.requests.publish(api.AdminEvent{Type: "models", Data: map[string]any{"models": models}})
-	admin.requests.publish(api.AdminEvent{Type: "accounts", Data: map[string]any{"accounts": accounts}})
+	admin.requests.publishAccounts(admin.pool, admin.store)
 	return status
 }
 
 func (admin *runtimeAdmin) account(accountID string) (api.AdminAccount, error) {
-	for _, status := range admin.pool.Status() {
-		if status.ID == accountID {
-			return adminAccountDTO(status), nil
-		}
+	if status, ok := admin.pool.AdminAccountStatus(accountID); ok {
+		return adminAccountDTO(status), nil
 	}
 	return api.AdminAccount{}, accountOperationError(fmt.Errorf("%w: %s", aistudio.ErrAccountNotFound, accountID))
 }
@@ -1685,13 +1710,14 @@ func adminAccountDTO(status aistudio.AccountStatus) api.AdminAccount {
 	account := api.AdminAccount{
 		ID: status.ID, Label: status.Label, Note: status.Note, Enabled: status.Enabled, State: string(status.State),
 		Proxy: status.Proxy, Egress: status.Egress, Locale: status.Locale, Timezone: status.Timezone,
-		Models: status.Models, BenefitTier: status.BenefitTier, Message: status.Message,
+		Models: append([]string{}, status.Models...), BenefitTier: status.BenefitTier, Message: status.Message,
 		PairingRenewedAt: pairingRenewedAt(status.Directory),
 		Transition:       string(status.Transition), ActiveRequests: status.ActiveRequests, CatalogError: status.CatalogError,
 		TransitionStep: string(status.TransitionStep), TransitionIndex: status.TransitionIndex, TransitionTotal: status.TransitionTotal,
 		VerificationRequired: status.VerificationRequired,
 		DeviceBoundSession:   status.DeviceBoundSession && !hasPairingRenewal(status.Directory),
 		MigratedModels:       status.MigratedModels,
+		CallableModels:       append([]string{}, status.CallableModels...),
 	}
 	if status.Transition != "" {
 		account.TransitionSince = &status.TransitionSince
@@ -1760,6 +1786,10 @@ func (admin *runtimeAdmin) UpdateRuntimeConfig(_ context.Context, value api.Runt
 	if err != nil {
 		return api.RuntimeConfig{}, invalidConfigError(fmt.Errorf("REQUEST_TIMEOUT 无效: %w", err))
 	}
+	buildChatProtocol := strings.ToLower(strings.TrimSpace(value.BuildChatProtocol))
+	if buildChatProtocol == "" {
+		buildChatProtocol = saved.BuildChatProtocol
+	}
 	cfg := config.Config{
 		AutoStart:      value.AutoStart,
 		HideDockIcon:   value.HideDockIcon,
@@ -1791,8 +1821,9 @@ func (admin *runtimeAdmin) UpdateRuntimeConfig(_ context.Context, value api.Runt
 		WAABackend:             value.WAABackend,
 		MediaOutput:            strings.ToLower(strings.TrimSpace(value.MediaOutput)),
 		MediaBaseURL:           strings.TrimSpace(value.MediaBaseURL),
-		BuildChatModels:        value.BuildChatModels, HideModels: strings.TrimSpace(value.HideModels),
+		BuildChatModels:        value.BuildChatModels, BuildChatProtocol: buildChatProtocol, HideModels: strings.TrimSpace(value.HideModels),
 		GenerateContentAccounts: strings.TrimSpace(value.GenerateContentAccounts), SillyTavernAPIKeys: strings.TrimSpace(value.SillyTavernAPIKeys),
+		BuildChatAccounts: strings.TrimSpace(value.BuildChatAccounts),
 	}.KeepEnvironment(saved)
 	if err := cfg.Validate(); err != nil {
 		return api.RuntimeConfig{}, invalidConfigError(err)
@@ -1883,8 +1914,7 @@ func (admin *runtimeAdmin) ClearCooldown(ctx context.Context, accountID string, 
 	admin.requests.log(account.Label, "INFO", "冷却已手动清除", "scope", scope)
 	cooldowns, _ := admin.Cooldowns(ctx)
 	admin.requests.publish(api.AdminEvent{Type: "cooldowns", Data: cooldowns})
-	accounts, _ := admin.Accounts(ctx)
-	admin.requests.publish(api.AdminEvent{Type: "accounts", Data: map[string]any{"accounts": accounts}})
+	admin.requests.publishAccounts(admin.pool, admin.store)
 	return nil
 }
 
@@ -2155,8 +2185,9 @@ func runtimeConfigDTO(cfg config.Config) api.RuntimeConfig {
 		MediaBaseURL:           cfg.MediaBaseURL,
 		Environment:            append([]string{}, cfg.Environment...),
 		Invalid:                invalidConfigDTO(cfg.Invalid),
-		BuildChatModels:        cfg.BuildChatModels, HideModels: cfg.HideModels,
+		BuildChatModels:        cfg.BuildChatModels, BuildChatProtocol: cfg.BuildChatProtocol, HideModels: cfg.HideModels,
 		GenerateContentAccounts: cfg.GenerateContentAccounts, SillyTavernAPIKeys: cfg.SillyTavernAPIKeys,
+		BuildChatAccounts: cfg.BuildChatAccounts,
 	}
 }
 

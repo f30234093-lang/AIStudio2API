@@ -20,7 +20,6 @@ import (
 	fhttp "github.com/Mag1cFall/fhttp"
 	"github.com/Mag1cFall/fhttp/http2"
 	fhttptrace "github.com/Mag1cFall/fhttp/httptrace"
-	"github.com/bogdanfinn/tls-client/profiles"
 	tls "github.com/bogdanfinn/utls"
 	"github.com/bogdanfinn/utls/dicttls"
 	"golang.org/x/net/proxy"
@@ -160,6 +159,50 @@ var gapiRequestHeaderOrder = []string{
 	"te",
 }
 
+// uploadStartHeaderOrder 是 Firefox 158 发出官网 /_/upload 可续传上传 start 请求的请求头顺序
+var uploadStartHeaderOrder = []string{
+	"user-agent",
+	"accept",
+	"accept-language",
+	"accept-encoding",
+	"referer",
+	"x-goog-authuser",
+	"x-goog-hash",
+	"x-goog-upload-header-content-length",
+	"x-goog-upload-header-content-type",
+	"x-goog-upload-protocol",
+	"x-goog-upload-command",
+	"content-type",
+	"content-length",
+	"origin",
+	"cookie",
+	"sec-fetch-dest",
+	"sec-fetch-mode",
+	"sec-fetch-site",
+	"te",
+}
+
+// uploadFinalizeHeaderOrder 是 Firefox 158 发出官网 /_/upload 上传 finalize 请求的请求头顺序
+var uploadFinalizeHeaderOrder = []string{
+	"user-agent",
+	"accept",
+	"accept-language",
+	"accept-encoding",
+	"referer",
+	"x-goog-authuser",
+	"content-type",
+	"x-goog-hash",
+	"x-goog-upload-command",
+	"x-goog-upload-offset",
+	"content-length",
+	"origin",
+	"cookie",
+	"sec-fetch-dest",
+	"sec-fetch-mode",
+	"sec-fetch-site",
+	"te",
+}
+
 // noStoreFetchHeaderOrder 是 Firefox 158 发出页面脚本以 fetch 的 cache: "no-store" 发出的请求（带 Pragma 与 Cache-Control）的请求头顺序，没有正文的 POST 把 content-length 写在 te 之前
 var noStoreFetchHeaderOrder = []string{
 	"user-agent",
@@ -171,6 +214,26 @@ var noStoreFetchHeaderOrder = []string{
 	"content-length",
 	"origin",
 	"sec-fetch-storage-access",
+	"cookie",
+	"sec-fetch-dest",
+	"sec-fetch-mode",
+	"sec-fetch-site",
+	"priority",
+	"pragma",
+	"cache-control",
+	"te",
+}
+
+// rotateCookiesHeaderOrder 是 Firefox 159 在 RotateCookiesPage iframe 中以 XMLHttpRequest 发出 POST /RotateCookies（带 Pragma 与 Cache-Control）的请求头顺序，referer 在 content-type 之前
+var rotateCookiesHeaderOrder = []string{
+	"user-agent",
+	"accept",
+	"accept-language",
+	"accept-encoding",
+	"referer",
+	"content-type",
+	"content-length",
+	"origin",
 	"cookie",
 	"sec-fetch-dest",
 	"sec-fetch-mode",
@@ -634,7 +697,7 @@ func dialBrowserTLS(ctx context.Context, dialer proxy.ContextDialer, sessions *f
 	if sessions.tunnel {
 		session, psk = sessions.take(peer)
 	}
-	connection := tls.UClient(raw, &tls.Config{ServerName: host, OmitEmptyPsk: true, ClientSessionCache: handshakeSessions{sessions, peer, session}}, firefox158ClientHello(psk), false, false, false)
+	connection := tls.UClient(raw, &tls.Config{ServerName: host, OmitEmptyPsk: true, ClientSessionCache: handshakeSessions{sessions, peer, session}}, firefox159ClientHello(psk), false, false, false)
 	handshakeCtx, cancel := context.WithTimeout(ctx, firefoxTLSHandshakeTimeout)
 	defer cancel()
 	if err := connection.HandshakeContext(handshakeCtx); err != nil {
@@ -696,6 +759,10 @@ func (transport *browserRoundTripper) RoundTrip(request *stdhttp.Request) (*stdh
 	upstream.Host = request.Host
 	upstream.ContentLength = request.ContentLength
 	upstream.GetBody = request.GetBody
+	if request.Body == stdhttp.NoBody {
+		upstream.Body = fhttp.NoBody
+		upstream.GetBody = func() (io.ReadCloser, error) { return fhttp.NoBody, nil }
+	}
 	upstream.Header = make(fhttp.Header, len(request.Header)+2)
 	for name, values := range request.Header {
 		upstream.Header[name] = append([]string(nil), values...)
@@ -937,14 +1004,24 @@ func requestHeaderOrder(host string) []string {
 	return order
 }
 
-// orderedHeaderNames 返回按 Firefox 顺序排列的全部请求头名，顺序表之外的头按字母序排在最后；跨源样式表引用的字体在 CORS 加上 origin 之后才写入 referer
+// orderedHeaderNames 返回按 Firefox 顺序排列的全部请求头名，顺序表之外的头按字母序排在最后；可续传上传的 start 与 finalize 请求各用一张顺序表，跨源样式表引用的字体在 CORS 加上 origin 之后才写入 referer
 func orderedHeaderNames(headers fhttp.Header, host string) []string {
 	order := requestHeaderOrder(host)
+	switch headers.Get("X-Goog-Upload-Command") {
+	case "start":
+		order = uploadStartHeaderOrder
+	case "upload, finalize":
+		order = uploadFinalizeHeaderOrder
+	}
 	if headers.Get("Pragma") != "" {
-		order = noStoreFetchHeaderOrder
-		if headers.Get("Content-Type") == "" {
-			order = slices.DeleteFunc(slices.Clone(order), func(name string) bool { return name == "content-length" })
-			order = slices.Insert(order, slices.Index(order, "te"), "content-length")
+		if host == "accounts.google.com" {
+			order = rotateCookiesHeaderOrder
+		} else {
+			order = noStoreFetchHeaderOrder
+			if headers.Get("Content-Type") == "" {
+				order = slices.DeleteFunc(slices.Clone(order), func(name string) bool { return name == "content-length" })
+				order = slices.Insert(order, slices.Index(order, "te"), "content-length")
+			}
 		}
 	}
 	if headers.Get("Sec-Fetch-Dest") == "font" && !strings.HasPrefix(headers.Get("Referer"), headers.Get("Origin")+"/") {
@@ -967,51 +1044,97 @@ func orderedHeaderNames(headers fhttp.Header, host string) []string {
 	return append(slices.Clone(order), remaining...)
 }
 
-// firefox158ClientHello 返回 Firefox 158 的 ClientHello，以 tls-client 的 Firefox 148 档案为底
+// firefox159ClientHello 返回 Firefox 159 的 ClientHello
 // psk 为 pre_shared_key 扩展长度，非 0 时去掉 session_ticket、末尾加 pre_shared_key
-func firefox158ClientHello(psk int) tls.ClientHelloID {
-	base := profiles.Firefox_148
-	hello := base.GetClientHelloId()
-	hello.Version = "158"
-	hello.SpecFactory = func() (tls.ClientHelloSpec, error) {
-		spec, err := base.GetClientHelloSpec()
-		if err != nil {
-			return tls.ClientHelloSpec{}, err
-		}
-		spec.CipherSuites = []uint16{
-			tls.TLS_AES_128_GCM_SHA256,
-			tls.TLS_CHACHA20_POLY1305_SHA256,
-			tls.TLS_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-			tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
-			tls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
-			tls.TLS_RSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_RSA_WITH_AES_128_CBC_SHA,
-			tls.TLS_RSA_WITH_AES_256_CBC_SHA,
-		}
-		for _, extension := range spec.Extensions {
-			switch typed := extension.(type) {
-			case *tls.SupportedCurvesExtension:
-				typed.Curves = []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}
-			case *tls.GREASEEncryptedClientHelloExtension:
-				typed.CandidateCipherSuites = []tls.HPKESymmetricCipherSuite{{KdfId: dicttls.HKDF_SHA256, AeadId: dicttls.AEAD_AES_128_GCM}, {KdfId: dicttls.HKDF_SHA256, AeadId: dicttls.AEAD_CHACHA20_POLY1305}}
-				typed.CandidatePayloadLens = []uint16{nssGREASEECHPayload(nssTLSGREASEECHInner, psk)}
+func firefox159ClientHello(psk int) tls.ClientHelloID {
+	return tls.ClientHelloID{
+		Client:  "Firefox",
+		Version: "159",
+		SpecFactory: func() (tls.ClientHelloSpec, error) {
+			extensions := []tls.TLSExtension{
+				&tls.SNIExtension{},
+				&tls.ExtendedMasterSecretExtension{},
+				&tls.RenegotiationInfoExtension{Renegotiation: tls.RenegotiateOnceAsClient},
+				&tls.SupportedCurvesExtension{Curves: []tls.CurveID{
+					tls.X25519MLKEM768,
+					tls.X25519,
+					tls.CurveP256,
+					tls.CurveP384,
+					tls.CurveP521,
+				}},
+				&tls.SupportedPointsExtension{SupportedPoints: []byte{tls.PointFormatUncompressed}},
 			}
-		}
-		if psk > 0 {
-			spec.Extensions = slices.DeleteFunc(spec.Extensions, func(extension tls.TLSExtension) bool {
-				_, ticket := extension.(*tls.SessionTicketExtension)
-				return ticket
-			})
-			spec.Extensions = append(spec.Extensions, &tls.UtlsPreSharedKeyExtension{})
-		}
-		return spec, nil
+			if psk == 0 {
+				extensions = append(extensions, &tls.SessionTicketExtension{})
+			}
+			extensions = append(extensions,
+				&tls.ALPNExtension{AlpnProtocols: []string{"h2", "http/1.1"}},
+				&tls.StatusRequestExtension{},
+				&tls.DelegatedCredentialsExtension{SupportedSignatureAlgorithms: []tls.SignatureScheme{
+					tls.ECDSAWithP256AndSHA256,
+					tls.ECDSAWithP384AndSHA384,
+					tls.ECDSAWithP521AndSHA512,
+					tls.ECDSAWithSHA1,
+				}},
+				&tls.SCTExtension{},
+				&tls.KeyShareExtension{KeyShares: []tls.KeyShare{
+					{Group: tls.X25519MLKEM768},
+					{Group: tls.X25519},
+					{Group: tls.CurveP256},
+				}},
+				&tls.SupportedVersionsExtension{Versions: []uint16{tls.VersionTLS13, tls.VersionTLS12}},
+				&tls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: []tls.SignatureScheme{
+					tls.ECDSAWithP256AndSHA256,
+					tls.ECDSAWithP384AndSHA384,
+					tls.ECDSAWithP521AndSHA512,
+					tls.PSSWithSHA256,
+					tls.PSSWithSHA384,
+					tls.PSSWithSHA512,
+					tls.PKCS1WithSHA256,
+					tls.PKCS1WithSHA384,
+					tls.PKCS1WithSHA512,
+					tls.ECDSAWithSHA1,
+					tls.PKCS1WithSHA1,
+				}},
+				&tls.PSKKeyExchangeModesExtension{Modes: []uint8{tls.PskModeDHE}},
+				&tls.FakeRecordSizeLimitExtension{Limit: 0x4001},
+				&tls.UtlsCompressCertExtension{Algorithms: []tls.CertCompressionAlgo{
+					tls.CertCompressionZlib,
+					tls.CertCompressionBrotli,
+					tls.CertCompressionZstd,
+				}},
+				&tls.GREASEEncryptedClientHelloExtension{
+					CandidateCipherSuites: []tls.HPKESymmetricCipherSuite{
+						{KdfId: dicttls.HKDF_SHA256, AeadId: dicttls.AEAD_AES_128_GCM},
+						{KdfId: dicttls.HKDF_SHA256, AeadId: dicttls.AEAD_CHACHA20_POLY1305},
+					},
+					CandidatePayloadLens: []uint16{nssGREASEECHPayload(nssTLSGREASEECHInner, psk)},
+				},
+			)
+			if psk > 0 {
+				extensions = append(extensions, &tls.UtlsPreSharedKeyExtension{})
+			}
+			return tls.ClientHelloSpec{
+				CipherSuites: []uint16{
+					tls.TLS_AES_128_GCM_SHA256,
+					tls.TLS_CHACHA20_POLY1305_SHA256,
+					tls.TLS_AES_256_GCM_SHA384,
+					tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+					tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+					tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+					tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+					tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+					tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+					tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+					tls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+					tls.TLS_RSA_WITH_AES_128_GCM_SHA256,
+					tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
+					tls.TLS_RSA_WITH_AES_128_CBC_SHA,
+					tls.TLS_RSA_WITH_AES_256_CBC_SHA,
+				},
+				CompressionMethods: []byte{tls.CompressionNone},
+				Extensions:         extensions,
+			}, nil
+		},
 	}
-	return hello
 }

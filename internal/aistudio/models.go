@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"strconv"
 	"strings"
 )
@@ -59,7 +60,7 @@ var aspectRatios = map[int64]string{
 	11: "9:21", 12: "1:4", 13: "4:1", 14: "1:8", 15: "8:1",
 }
 
-var imageResolutions = map[int64]string{1: "1K", 2: "2K", 3: "4K", 4: "512"}
+var imageResolutions = map[int64]string{1: "1K", 2: "2K", 3: "4K", 4: "512", 5: "8K"}
 var videoDurations = map[int64]string{1: "5", 2: "6", 3: "7", 4: "8", 5: "4"}
 var videoResolutions = map[int64]string{1: "720p", 2: "1080p", 3: "4k", 4: "368p", 5: "360p"}
 var videoFrameRates = map[int64]string{1: "24fps"}
@@ -193,19 +194,27 @@ func decodeInteractionField79(config json.RawMessage, path string, evidence json
 
 // GenerationDefaults 保存 ListModels 返回的生成默认值
 type GenerationDefaults struct {
-	MaxOutputTokens      int64
-	Temperature          *float64
-	TopP                 *float64
-	TopK                 *int
-	Thinking             bool
-	ThinkingBudget       bool
-	ThinkingLevel        bool
-	DefaultThinkingLevel int64
-	ThinkingLevels       []int64
+	MaxOutputTokens int64
+	// MaxOutputTokensSupported 表示 ListModels 能力码含 64（请求可发送 maxOutputTokens）
+	MaxOutputTokensSupported bool
+	Temperature              *float64
+	TopP                     *float64
+	TopK                     *int
+	Thinking                 bool
+	ThinkingBudget           bool
+	ThinkingLevel            bool
+	DefaultThinkingLevel     int64
+	ThinkingLevels           []int64
 	// ImageRoute 表示图像生成模型（官网 GenerateContent 走扩展约束）
 	ImageRoute bool
 	// OutputResolution 表示支持输出分辨率（官网会带 imageConfig 与扩展槽位）
 	OutputResolution bool
+	// DefaultImageSize 是官网未改动分辨率时为该模型发送的分辨率（ListModels field 91），目录没有给出时为空
+	DefaultImageSize string
+	// ImageBackground 表示支持指定图片背景（能力码 102）
+	ImageBackground bool
+	// EnhancedCivicAnswers 表示 ListModels 能力码含 18（官网 GenerateContent 在非音频模态下写 config[13]=1）
+	EnhancedCivicAnswers bool
 	// InteractionStream 表示官网经 CreateInteractionStream 生成的模型
 	InteractionStream bool
 	// InteractionTask 表示官网经 CreateInteraction 创建后台任务、经 GetInteractionStream 读取结果的模型
@@ -376,6 +385,10 @@ func decodeModelRow(raw json.RawMessage, rowIndex int) (modelEntry, error) {
 	if err != nil {
 		return modelEntry{}, err
 	}
+	defaultVoice, err := decodeDefaultVoice(rawAt(row, 88), path+"[88]", raw, liveVoices, capabilities["speech_translation"], capabilities["speech_route"])
+	if err != nil {
+		return modelEntry{}, err
+	}
 	id := strings.TrimPrefix(wireName, "models/")
 	if id == "" {
 		return modelEntry{}, &ProtocolEvidenceError{Method: "ListModels", Path: path + "[0]", Detail: "模型 ID 为空", Raw: raw}
@@ -386,12 +399,13 @@ func decodeModelRow(raw json.RawMessage, rowIndex int) (modelEntry, error) {
 		Description:       description,
 		Version:           version,
 		Stage:             modelStageName(stageCode),
-		Methods:           append([]string(nil), methods...),
+		Methods:           append([]string{}, methods...),
 		InputTokenLimit:   inputLimit,
 		OutputTokenLimit:  outputLimit,
 		Capabilities:      capabilities,
 		CapabilityOptions: options,
 		VoiceDetails:      append(voices, liveVoices...),
+		DefaultVoice:      defaultVoice,
 		Languages:         languages,
 		AccessModes:       append([]int64(nil), accessModes...),
 		Paid:              paidCode == 2,
@@ -630,7 +644,8 @@ func decodeGenerationDefaults(row []json.RawMessage, path string, evidence json.
 	defaults := GenerationDefaults{
 		Thinking: capabilities["thinking"], ThinkingBudget: capabilities["thinking_budget"],
 		ThinkingLevel: capabilities["thinking_level"], DefaultThinkingLevel: 2,
-		ImageRoute: capabilities["image_route"], OutputResolution: capabilities["output_resolution"],
+		ImageRoute: capabilities["image_route"], OutputResolution: capabilities["output_resolution"], ImageBackground: capabilities["capability_code_102"],
+		EnhancedCivicAnswers: capabilities["capability_code_18"], MaxOutputTokensSupported: capabilities["capability_code_64"],
 		InteractionStream: routing.IsStream(), InteractionTask: routing.IsTask(),
 		InteractionAgent: routing.IsAgent(), InteractionModel: routing.IsModel(),
 		VideoOutput: capabilities["secondary_capability_code_14"] && capabilities["chat_model"],
@@ -640,6 +655,11 @@ func decodeGenerationDefaults(row []json.RawMessage, path string, evidence json.
 		return GenerationDefaults{}, err
 	}
 	defaults.MaxOutputTokens = maxOutput
+	imageSize, err := optionalIntField(row, 90, path, evidence)
+	if err != nil {
+		return GenerationDefaults{}, err
+	}
+	defaults.DefaultImageSize = imageResolutions[imageSize]
 	if raw := rawAt(row, 8); !isJSONNull(raw) {
 		value, err := rawFloat64(raw, path+"[8]", evidence)
 		if err != nil {
@@ -745,20 +765,6 @@ func (c *Client) modelEntry(ctx context.Context, accountID string, modelID strin
 		return modelEntry{}, fmt.Errorf("%w: %s", ErrModelNotFound, normalized)
 	}
 	return entry, nil
-}
-
-// cachedModelEntries 返回各账户已载入目录中的模型条目，不发起网络请求
-func (c *Client) cachedModelEntries(modelID string) []modelEntry {
-	normalized := strings.TrimPrefix(strings.TrimSpace(modelID), "models/")
-	c.catalogMu.RLock()
-	defer c.catalogMu.RUnlock()
-	var entries []modelEntry
-	for _, catalog := range c.catalogs {
-		if entry, exists := catalog.lookup(normalized); exists {
-			entries = append(entries, entry)
-		}
-	}
-	return entries
 }
 
 func (catalog modelCatalog) lookup(modelID string) (modelEntry, bool) {
@@ -937,6 +943,31 @@ func decodeVoiceDetails(raw json.RawMessage, path string, evidence json.RawMessa
 	return voices, nil
 }
 
+// decodeDefaultVoice 返回 Live 或 TTS 模型的默认音色：Live 取 field 89 第一项（没有时对话模型取 Live 音色列表第一项，翻译模型默认不选），TTS 取 field 89 第二项（没有时返回空）
+func decodeDefaultVoice(raw json.RawMessage, path string, evidence json.RawMessage, liveVoices []VoiceDetail, translation, speech bool) (string, error) {
+	if len(liveVoices) == 0 && !speech {
+		return "", nil
+	}
+	if !isJSONNull(raw) {
+		defaults, err := rawArray(raw, path, evidence)
+		if err != nil {
+			return "", withMethod(err, "ListModels")
+		}
+		index := 0
+		if len(liveVoices) == 0 {
+			index = 1
+		}
+		if name := rawAt(defaults, index); !isJSONNull(name) {
+			value, err := rawString(name, fmt.Sprintf("%s[%d]", path, index), evidence)
+			return value, withMethod(err, "ListModels")
+		}
+	}
+	if len(liveVoices) == 0 || translation {
+		return "", nil
+	}
+	return liveVoices[0].Name, nil
+}
+
 // decodeLanguages 解析 ListModels field 68 的 [语言代码, 显示名] 列表
 func decodeLanguages(raw json.RawMessage, path string, evidence json.RawMessage) ([]Language, error) {
 	if isJSONNull(raw) {
@@ -1024,26 +1055,27 @@ func appendOption(options map[string][]string, key string, values []string) {
 	}
 }
 
+// cloneModel 返回与 model 不共享方法、能力与选项切片和映射的副本
+func cloneModel(model Model) Model {
+	result := model
+	result.Methods = append([]string{}, model.Methods...)
+	result.AccessModes = append([]int64(nil), model.AccessModes...)
+	result.ThinkingLevels = append([]string(nil), model.ThinkingLevels...)
+	result.ToolCompatibility = append([][2]string(nil), model.ToolCompatibility...)
+	result.Capabilities = maps.Clone(model.Capabilities)
+	if model.CapabilityOptions != nil {
+		result.CapabilityOptions = make(map[string][]string, len(model.CapabilityOptions))
+		for key, value := range model.CapabilityOptions {
+			result.CapabilityOptions[key] = append([]string(nil), value...)
+		}
+	}
+	return result
+}
+
 func cloneModels(models []Model) []Model {
 	result := make([]Model, len(models))
 	for index, model := range models {
-		result[index] = model
-		result[index].Methods = append([]string(nil), model.Methods...)
-		result[index].AccessModes = append([]int64(nil), model.AccessModes...)
-		result[index].ThinkingLevels = append([]string(nil), model.ThinkingLevels...)
-		result[index].ToolCompatibility = append([][2]string(nil), model.ToolCompatibility...)
-		if model.Capabilities != nil {
-			result[index].Capabilities = make(map[string]bool, len(model.Capabilities))
-			for key, value := range model.Capabilities {
-				result[index].Capabilities[key] = value
-			}
-		}
-		if model.CapabilityOptions != nil {
-			result[index].CapabilityOptions = make(map[string][]string, len(model.CapabilityOptions))
-			for key, value := range model.CapabilityOptions {
-				result[index].CapabilityOptions[key] = append([]string(nil), value...)
-			}
-		}
+		result[index] = cloneModel(model)
 	}
 	return result
 }

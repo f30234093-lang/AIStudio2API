@@ -132,7 +132,7 @@ type functionContinuer interface {
 // skipFunctionTabKey 标记请求在函数调用标签页不可用后改走非界面取 proof 路径
 type skipFunctionTabKey struct{}
 
-// generator 返回在页面界面运行该请求的 runtime：Camoufox 后端、未带 proof 的 GenerateContent，最后一个轮次是带文本的 user 轮次，或是回应页面最后一轮函数调用的函数结果
+// generator 返回在页面界面运行该请求的 runtime：Camoufox 后端、未带 proof 的 GenerateContent，最后一个轮次是带文本或附件的 user 轮次，或是回应页面最后一轮函数调用的函数结果
 func (worker *NativeWorker) generator(ctx context.Context, request ProtectedRequest) (pageGenerator, bool) {
 	runtime := worker.current()
 	generator, ok := runtime.(pageGenerator)
@@ -142,12 +142,17 @@ func (worker *NativeWorker) generator(ctx context.Context, request ProtectedRequ
 	if _, typed := camoufoxnative.GeneratePrompt(request.Body); typed {
 		return generator, true
 	}
-	if ctx.Value(skipFunctionTabKey{}) != nil {
-		return nil, false
+	if _, result := wireFunctionResult(request.Body); result {
+		if ctx.Value(skipFunctionTabKey{}) != nil {
+			return nil, false
+		}
+		continuer, ok := runtime.(functionContinuer)
+		return generator, ok && continuer.ContinuesFunctionCall(request.Body)
 	}
-	continuer, ok := runtime.(functionContinuer)
-	_, result := wireFunctionResult(request.Body)
-	return generator, ok && result && continuer.ContinuesFunctionCall(request.Body)
+	if camoufoxnative.GenerateAttachments(request.Body) > 0 {
+		return generator, true
+	}
+	return nil, false
 }
 
 // missingFunctionTab 判断请求本应在 Camoufox 函数调用标签页由页面取 proof，但该标签页已不可用
@@ -211,11 +216,16 @@ func (worker *NativeWorker) Prepare(ctx context.Context, request ProtectedReques
 		}
 		_, rerun := ctx.Value(pageRerunKey{}).(int)
 		generate := strings.HasSuffix(request.URL, "/GenerateContent")
+		assistantGen := strings.HasSuffix(request.URL, "/StreamRunAgentTask") || strings.HasSuffix(request.URL, "/CodeAssistantOffline")
 		result, submit := "", false
 		if generate && request.PagePrompt == "" && !rerun {
 			result, submit = wireFunctionResult(request.Body)
 		}
-		proof, page, headers, err = worker.proofAndHeaders(gesture, proofDigest(request), request.PagePrompt, request.Body, generate && (request.PagePrompt != "" || rerun), result, submit)
+		runBody := request.Body
+		if assistantGen {
+			runBody = nil
+		}
+		proof, page, headers, err = worker.proofAndHeaders(gesture, proofDigest(request), request.PagePrompt, runBody, (generate && (request.PagePrompt != "" || rerun)) || (assistantGen && request.PagePrompt != ""), result, submit)
 	} else {
 		headers, err = worker.current().ProtocolHeaders(ctx)
 	}
@@ -348,8 +358,16 @@ func stringEnd(body []byte, from int) (int, bool) {
 	return 0, false
 }
 
-// pageCountTokensDelay 是官网页面在 GenerateContent 发出后统计用户轮次 token 的时延
-const pageCountTokensDelay = 2200 * time.Millisecond
+// pageCountTokensDelayMin 是官网页面在 GenerateContent 发出后统计用户轮次 token 的最短时延，实际按官网实测在 [1970, 2150] ms 内抽样
+const (
+	pageCountTokensDelayMin  = 1970 * time.Millisecond
+	pageCountTokensDelaySpan = 180 * time.Millisecond
+)
+
+// pageCountTokensDelay 返回官网页面伴随 CountTokens 的发出时延
+func pageCountTokensDelay() time.Duration {
+	return pageCountTokensDelayMin + rand.N(pageCountTokensDelaySpan)
+}
 
 // pageSubmitCountDelay 是官网页面提交函数结果、发出 GenerateContent 后统计函数调用与函数结果两轮 token 的最短时延，实际另加不超过 150 ms 的随机值
 const pageSubmitCountDelay = 250 * time.Millisecond
@@ -368,7 +386,7 @@ func (worker *NativeWorker) SendProtected(ctx context.Context, request Protected
 		ctx = withFollowUp(ctx, followUp{URL: makerSuiteRPCURL + "CountTokens", Body: body, Delay: delay})
 	}
 	headers := request.Headers
-	if strings.HasSuffix(request.URL, "/GenerateContent") {
+	if strings.HasSuffix(request.URL, "/GenerateContent") || strings.HasSuffix(request.URL, "/StreamRunAgentTask") || strings.HasSuffix(request.URL, "/CodeAssistantOffline") {
 		headers = headers.Clone()
 		headers.Set("Priority", "u=0")
 	}
@@ -404,6 +422,9 @@ func (worker *NativeWorker) generate(ctx context.Context, generator pageGenerato
 		Body: request.Body, ProofStart: request.ProofAt, ProofEnd: request.ProofAt + len("null"), Digest: fmt.Sprintf("%x", digest), Result: result,
 		Step: func(step camoufoxnative.GenerateStep) {
 			if step == camoufoxnative.StepSent {
+				if onSent := camoufoxnative.ProtectedSent(ctx); onSent != nil {
+					onSent()
+				}
 				reportRequestPhase(ctx, RequestPhaseSendingUpstream)
 				return
 			}
@@ -434,7 +455,7 @@ func countTokensBody(generate ProtectedRequest) ([]byte, time.Duration, bool) {
 	}
 	if generate.PagePrompt != "" {
 		body, err := json.Marshal([]any{model, []any{[]any{[]any{[]any{nil, generate.PagePrompt}}, "user"}}})
-		return body, pageCountTokensDelay, err == nil
+		return body, pageCountTokensDelay(), err == nil
 	}
 	if _, result := wireFunctionResult(generate.Body); !result {
 		return nil, 0, false
@@ -447,9 +468,18 @@ func countTokensBody(generate ProtectedRequest) ([]byte, time.Duration, bool) {
 	return body, pageSubmitCountDelay + rand.N(150*time.Millisecond), err == nil
 }
 
+// storageStateProvider 允许进程内 runtime 直接返回 Cookie 状态，跳过 JSON 往返编解码
+type storageStateProvider interface {
+	StorageState(ctx context.Context) (StorageState, error)
+}
+
 // BrowserStorageState 返回账户 WAA runtime 当前 Cookie 状态
 func (worker *NativeWorker) BrowserStorageState(ctx context.Context) (StorageState, error) {
-	encoded, err := worker.current().StorageCookies(ctx)
+	current := worker.current()
+	if provider, ok := current.(storageStateProvider); ok {
+		return provider.StorageState(ctx)
+	}
+	encoded, err := current.StorageCookies(ctx)
 	if err != nil {
 		return StorageState{}, err
 	}
@@ -496,6 +526,33 @@ func (worker *NativeWorker) SendPageRPC(ctx context.Context, signer *Signer, rpc
 // MergeSetCookieHeaders 把账户在页面之外取得的响应 Cookie 写入当前页面
 func (worker *NativeWorker) MergeSetCookieHeaders(ctx context.Context, headers []string, requestURL string) error {
 	return worker.current().MergeSetCookieHeaders(ctx, headers, requestURL)
+}
+
+// IsSpiderMonkey 报告当前 Worker 是否运行在进程内 SpiderMonkey 后端（非 Camoufox 浏览器后端）
+func (worker *NativeWorker) IsSpiderMonkey() bool {
+	return worker != nil && worker.camoufox == nil
+}
+
+// PageLoadedAt 返回 SpiderMonkey 后端当前页面载入完成的时刻，Camoufox 后端返回零值
+func (worker *NativeWorker) PageLoadedAt() time.Time {
+	if worker == nil || worker.camoufox != nil {
+		return time.Time{}
+	}
+	if rt, ok := worker.current().(*goWAARuntime); ok {
+		return rt.pageLoaded
+	}
+	return time.Time{}
+}
+
+// RotateSessionCookies 在 SpiderMonkey 后端以当前账户的页面身份与传输执行一次 RotateCookiesPage -> RotateCookies；Camoufox 后端由真实浏览器页面持有会话，直接返回空结果
+func (worker *NativeWorker) RotateSessionCookies(ctx context.Context) (RotateCookiesResult, error) {
+	if worker == nil || worker.camoufox != nil {
+		return RotateCookiesResult{}, nil
+	}
+	if rt, ok := worker.current().(*goWAARuntime); ok {
+		return rt.rotateSessionCookies(ctx)
+	}
+	return RotateCookiesResult{}, nil
 }
 
 // PageCatalog 返回账户当前页面载入时目录 RPC 的响应正文

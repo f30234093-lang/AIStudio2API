@@ -56,11 +56,12 @@ const segments: { status: QuotaStatus; color: string; label: () => string }[] = 
   { status: 'unavailable', color: 'bg-line-strong', label: () => t('quota.statusUnavailable') },
 ]
 
-// loadPairs 读取配额日至今各账户各模型的请求数与 Token
+// loadPairs 读取配额日至今各账户各模型的上游尝试次数与 Token
 async function loadPairs(): Promise<void> {
   const query = new URLSearchParams({
     from: quotaDayStart(new Date()).toISOString(),
     to: new Date().toISOString(),
+    attempts: '1',
   })
   try {
     pairs.value = await api.usagePairs(query)
@@ -73,9 +74,7 @@ async function loadPairs(): Promise<void> {
 watch([() => props.refreshKey, dayStart], () => void loadPairs(), { immediate: true })
 
 const { config } = useConsole()
-const pool = computed(() =>
-  poolModels(props.accounts, props.cooldowns, props.models, now.value, config.value),
-)
+const pool = computed(() => poolModels(props.accounts, props.cooldowns, now.value, config.value))
 
 const todayByModel = computed(() =>
   pairTotals(pairs.value, (pair) => quotaModel(pair.model, pool.value, config.value)),
@@ -183,7 +182,7 @@ const restRows = computed(() =>
 
 // accountRows 是按账户看的全部账户：可接收请求的在前，受限模型多的在前，其次按今日请求数
 const accountRows = computed<Row[]>(() =>
-  poolAccounts(props.accounts, props.cooldowns, props.models, now.value, config.value)
+  poolAccounts(props.accounts, props.cooldowns, now.value, config.value)
     .map((row) => {
       const { account } = row
       const usage = todayByAccount.value.get(account.id)

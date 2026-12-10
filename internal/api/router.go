@@ -18,7 +18,9 @@ type Config struct {
 	// PickPath 以系统对话框选择账户目录并返回选中的路径，用户取消时返回空串；只在桌面版提供
 	PickPath func(start string) (string, error)
 	// APIKeys 返回当前生效的逗号分隔 API key
-	APIKeys          func() string
+	APIKeys func() string
+	// APIKeyState 在提供时原子返回同一快照下的逗号分隔 API key 与各 key 绑定的账户
+	APIKeyState      func() (string, map[string][]string)
 	Admin            AdminService
 	AdminAuthEnabled bool
 	AdminUsername    string
@@ -130,6 +132,9 @@ func NewHandler(service aistudio.Service, config Config) http.Handler {
 	public.HandleFunc("POST /v1/audio/transcriptions", s.handleOpenAITranscription)
 	public.HandleFunc("POST /v1/audio/translations", s.handleOpenAITranslation)
 	public.HandleFunc("GET /v1/live", s.handleGeminiLive)
+	for _, version := range []string{"v1beta", "v1alpha", "v1"} {
+		public.HandleFunc("GET /ws/google.ai.generativelanguage."+version+".GenerativeService.BidiGenerateContent", s.handleGeminiLiveStandard)
+	}
 	public.HandleFunc("GET /v1/robotics/stream", s.handleRoboticsStream)
 	public.HandleFunc("POST /v1/videos", s.handleOpenAIVideoCreate)
 	public.HandleFunc("GET /v1/videos", s.handleOpenAIVideoList)
@@ -145,6 +150,7 @@ func NewHandler(service aistudio.Service, config Config) http.Handler {
 	public.HandleFunc("POST /v1beta/decisions", s.handleDecision)
 	public.HandleFunc("GET /v1beta/voices", s.handleVoiceList)
 	public.HandleFunc("POST /v1beta/voices", s.handleVoiceCreate)
+	public.HandleFunc("POST /v1beta/voices:improvePrompt", s.handleVoiceImprove)
 	public.HandleFunc("GET /v1beta/voices/{voice}", s.handleVoiceGet)
 	public.HandleFunc("DELETE /v1beta/voices/{voice}", s.handleVoiceDelete)
 	public.HandleFunc("POST /upload/v1beta/files", s.handleGeminiFileUpload)
@@ -169,11 +175,25 @@ func NewHandler(service aistudio.Service, config Config) http.Handler {
 
 	root := http.NewServeMux()
 	root.Handle("GET /health", corsMiddleware(http.HandlerFunc(s.handleHealth)))
+	keyState := config.APIKeyState
+	if keyState == nil {
+		keyState = func() (string, map[string][]string) {
+			return config.APIKeys(), nil
+		}
+	}
 	keys := config.APIKeys
-	publicHandler := bodyLimitMiddleware(browserOriginMiddleware(keys, authMiddleware(keys, accountContextMiddleware(requestEncodingMiddleware(requestBodyMiddleware(config.Ledger, waitLaunchMiddleware(config.WaitLaunch, s.catalogRead, public)))))))
+	if keys == nil {
+		keys = func() string {
+			value, _ := keyState()
+			return value
+		}
+		s.config.APIKeys = keys
+	}
+	publicHandler := bodyLimitMiddleware(browserOriginMiddleware(keys, authMiddleware(keyState, accountContextMiddleware(requestEncodingMiddleware(requestBodyMiddleware(config.Ledger, waitLaunchMiddleware(config.WaitLaunch, s.catalogRead, public)))))))
 	loggedHandler := requestLoggingMiddleware(config.Admin, corsMiddleware(publicHandler))
 	root.Handle("/v1/", loggedHandler)
 	root.Handle("/v1beta/", loggedHandler)
+	root.Handle("/ws/", loggedHandler)
 	root.Handle("/upload/", requestLoggingMiddleware(config.Admin, corsMiddleware(s.geminiUploadHandler(publicHandler))))
 	s.adminAuth = newAdminAuth(config)
 	root.Handle("/api/", s.adminAuth.handler(control))
@@ -182,6 +202,7 @@ func NewHandler(service aistudio.Service, config Config) http.Handler {
 	}
 	root.HandleFunc("POST /api/pairing/accounts", s.handlePairingAccount)
 	root.HandleFunc("PUT /api/pairing/accounts/{account}/cookies", s.handlePairingRenewal)
+	root.HandleFunc("GET /api/i18n/{locale}", s.handleI18nMessages)
 	return root
 }
 

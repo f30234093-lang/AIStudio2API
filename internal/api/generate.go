@@ -138,29 +138,42 @@ func mergeURLContext(previous, next []aistudio.URLMetadata) []aistudio.URLMetada
 	return merged
 }
 
-// awaitStreamStart 在写出流式响应头前等待首个事件，返回重放该事件的事件流与首个事件所在上游帧的用量；首个事件为错误时返回该错误，心跳间隔内没有事件时直接返回原事件流
-func awaitStreamStart(ctx context.Context, events <-chan aistudio.Event) (<-chan aistudio.Event, *aistudio.Usage, error) {
+// eventStream 是上游事件流：hasFirst 为真时先交付 awaitStreamStart 已读出的 first，再交付 ch 中的事件
+type eventStream struct {
+	first    aistudio.Event
+	hasFirst bool
+	ch       <-chan aistudio.Event
+}
+
+// awaitStreamStart 在写出流式响应头前等待首个事件，返回带该事件的事件流与首个事件所在上游帧的用量；首个事件为错误时返回该错误，心跳间隔内没有事件时返回不带预读事件的事件流
+func awaitStreamStart(ctx context.Context, events <-chan aistudio.Event) (eventStream, *aistudio.Usage, error) {
 	timer := time.NewTimer(streamHeartbeatInterval)
 	defer timer.Stop()
-	var first aistudio.Event
 	select {
 	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+		return eventStream{}, nil, ctx.Err()
 	case <-timer.C:
-		return events, nil, nil
+		return eventStream{ch: events}, nil, nil
 	case event, ok := <-events:
 		if !ok {
-			return nil, nil, errIncompleteStream
+			return eventStream{}, nil, errIncompleteStream
 		}
 		if event.Kind == aistudio.EventError {
-			return nil, nil, event.Err
+			return eventStream{}, nil, event.Err
 		}
-		first = event
+		return eventStream{first: event, hasFirst: true, ch: events}, event.FrameUsage, nil
+	}
+}
+
+// channel 返回依次交付首个事件与其后事件的通道，没有预读事件时直接返回上游通道
+func (stream eventStream) channel(ctx context.Context) <-chan aistudio.Event {
+	if !stream.hasFirst {
+		return stream.ch
 	}
 	replay := make(chan aistudio.Event)
 	go func() {
 		defer close(replay)
-		for event, ok := first, true; ok; event, ok = <-events {
+		for event, ok := stream.first, true; ok; event, ok = <-stream.ch {
 			select {
 			case replay <- event:
 			case <-ctx.Done():
@@ -168,7 +181,7 @@ func awaitStreamStart(ctx context.Context, events <-chan aistudio.Event) (<-chan
 			}
 		}
 	}()
-	return replay, first.FrameUsage, nil
+	return replay
 }
 
 // consumeEvents 收集全部事件，不逐个转发
@@ -178,33 +191,45 @@ func consumeEvents(ctx context.Context, events <-chan aistudio.Event) (generatio
 
 // consumeStreamEvents 收集事件并逐个交给 emit
 func consumeStreamEvents(ctx context.Context, events <-chan aistudio.Event, emit func(aistudio.Event) error) (generationResult, error) {
-	return collectStreamEvents(ctx, events, emit, false)
+	return collectStreamEvents(ctx, eventStream{ch: events}, emit, false)
 }
 
 // collectStreamEvents 收集事件并逐个交给 emit，streamed 为真时 emit 写出的正文、思考与内联媒体不留在结果中
-func collectStreamEvents(ctx context.Context, events <-chan aistudio.Event, emit func(aistudio.Event) error, streamed bool) (result generationResult, resultErr error) {
+func collectStreamEvents(ctx context.Context, stream eventStream, emit func(aistudio.Event) error, streamed bool) (result generationResult, resultErr error) {
 	result.streamed = streamed
 	defer func() {
 		SetAccessLogError(ctx, resultErr)
 	}()
+	handle := func(event aistudio.Event) error {
+		if err := result.apply(event); err != nil {
+			return err
+		}
+		if emit != nil {
+			return emit(event)
+		}
+		return nil
+	}
+	if stream.hasFirst {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		if err := handle(stream.first); err != nil {
+			return result, err
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return result, ctx.Err()
-		case event, ok := <-events:
+		case event, ok := <-stream.ch:
 			if !ok {
 				if !result.finished {
 					return result, errIncompleteStream
 				}
 				return result, nil
 			}
-			if err := result.apply(event); err != nil {
+			if err := handle(event); err != nil {
 				return result, err
-			}
-			if emit != nil {
-				if err := emit(event); err != nil {
-					return result, err
-				}
 			}
 		}
 	}
@@ -248,17 +273,23 @@ func addSystemReminderParts(contents []aistudio.Content, pending []aistudio.Part
 	return append(pending, parts...)
 }
 
-// appendWithReminders 追加一条消息，待并入的 reminder 排在下一个 user 消息的函数结果之后
+// appendWithReminders 追加一条消息，待并入的 reminder 排在下一个 user 消息的函数结果之后；遇到 assistant 消息时先作为独立 user 轮落位，避免越过后续轮次向后漂移
 func appendWithReminders(contents []aistudio.Content, content aistudio.Content, reminders []aistudio.Part) ([]aistudio.Content, []aistudio.Part) {
-	if content.Role == aistudio.RoleUser && len(reminders) > 0 {
-		results := 0
-		for index, part := range content.Parts {
-			if part.FunctionResult != nil {
-				results = index + 1
+	if len(reminders) > 0 {
+		switch content.Role {
+		case aistudio.RoleUser:
+			results := 0
+			for index, part := range content.Parts {
+				if part.FunctionResult != nil {
+					results = index + 1
+				}
 			}
+			content.Parts = slices.Concat(content.Parts[:results], reminders, content.Parts[results:])
+			reminders = nil
+		case aistudio.RoleAssistant:
+			contents = append(contents, aistudio.Content{Role: aistudio.RoleUser, Parts: reminders})
+			reminders = nil
 		}
-		content.Parts = slices.Concat(content.Parts[:results], reminders, content.Parts[results:])
-		reminders = nil
 	}
 	return append(contents, content), reminders
 }

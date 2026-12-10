@@ -301,7 +301,12 @@ const (
 // ImageConfig 表示图片生成参数
 type ImageConfig struct {
 	AspectRatio string `json:"aspect_ratio,omitempty"`
-	ImageSize   string `json:"image_size,omitempty"`
+	// ImageSize 为 512、1K 等分辨率，auto 表示由模型决定，空值使用模型目录的默认分辨率
+	ImageSize string `json:"image_size,omitempty"`
+	// Background 为 auto、opaque 或 transparent，空值不指定
+	Background string `json:"background,omitempty"`
+	// Task 为 upscale 时把输入图片放大到 ImageSize，空值为生成
+	Task string `json:"task,omitempty"`
 }
 
 // VideoConfig 是 Omni 视频输出设置：宽高比、时长秒数、分辨率与任务，未设置的项使用模型默认值
@@ -470,6 +475,8 @@ type GenerateRequest struct {
 	turnToken string
 	// turnChain 为恢复历史后的对话与其末尾一组轮次的累积摘要
 	turnChain turnChain
+	// assistantSystemResolved 表示已用追加内部约束前的原始 System 完成 -build 首轮系统提示续接判定
+	assistantSystemResolved bool
 }
 
 // TokenCountRequest 表示计数请求
@@ -535,6 +542,8 @@ type Model struct {
 	CapabilityOptions map[string][]string `json:"capability_options,omitempty"`
 	// VoiceDetails 是 TTS 与 Live 模型的音色介绍，顺序与官网音色列表一致
 	VoiceDetails []VoiceDetail `json:"voice_details,omitempty"`
+	// DefaultVoice 是 Live 或 TTS 模型官网默认选中的音色：Live 取目录 field 89 第一项（未给出时对话模型为 Live 音色列表第一个，翻译模型为空），TTS 取 field 89 第二项
+	DefaultVoice string `json:"default_voice,omitempty"`
 	// Languages 是实时翻译与转录模型可选的语言，顺序与官网语言列表一致
 	Languages   []Language `json:"languages,omitempty"`
 	AccessModes []int64    `json:"access_modes,omitempty"`
@@ -544,6 +553,8 @@ type Model struct {
 	AgentModel string `json:"agent_model,omitempty"`
 	// Hidden 表示官网前端已配置、ListModels 尚未列出、经 CountTokens 确认可用的模型
 	Hidden bool `json:"hidden,omitempty"`
+	// Unavailable 是本服务调用不了模型的原因，取值为 "paid_api_key" 或 "no_methods"，由 CatalogModels 填写
+	Unavailable string `json:"unavailable,omitempty"`
 }
 
 // ThinkingBudget 是 ListModels field 72 的思考预算配置

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useConsole } from '@/console'
 import { useI18n } from '@/i18n'
@@ -122,6 +122,11 @@ watch(
   },
   { immediate: true },
 )
+onDeactivated(() => {
+  createOpen.value = false
+  stopSample()
+  speech.stopPreview()
+})
 onUnmounted(() => {
   stopSample()
   speech.stopPreview()
@@ -146,7 +151,7 @@ onUnmounted(() => {
     </template>
 
     <div class="speech-prompt-main" :class="{ 'zero-state': zero }">
-      <div v-if="zero" class="speech-zero-state-container" data-testid="tts-zero-state">
+      <div v-if="zero" class="speech-zero-state-container">
         <div class="hero-header">
           <h1 class="hero-title">{{ t('pg.speechHero') }}</h1>
         </div>
@@ -376,7 +381,10 @@ onUnmounted(() => {
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.23, 1, 0.32, 1);
+  transition:
+    border-color 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    transform 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .dialog-example-card:focus-visible {
@@ -455,7 +463,9 @@ onUnmounted(() => {
   outline: none;
   background: var(--color-v3-surface-container-highest);
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.23, 1, 0.32, 1);
+  transition:
+    border-color 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    transform 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .voice-card:focus-visible {

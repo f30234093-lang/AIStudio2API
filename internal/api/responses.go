@@ -90,6 +90,7 @@ type responsesTool struct {
 	// Size、Quality、OutputFormat、OutputCompression 与 InputImageMask 是 image_generation 工具的图片尺寸、质量、输出格式、JPEG 压缩级别与编辑遮罩
 	Size              string              `json:"size,omitempty"`
 	Quality           string              `json:"quality,omitempty"`
+	Background        string              `json:"background,omitempty"`
 	OutputFormat      string              `json:"output_format,omitempty"`
 	OutputCompression *int                `json:"output_compression,omitempty"`
 	InputImageMask    *responsesImageMask `json:"input_image_mask,omitempty"`
@@ -150,8 +151,10 @@ type responseState struct {
 	ParentID           string
 	Contents           []aistudio.Content
 	InlineInstructions []string
-	Record             *responseRecord
-	Interaction        *interactionRecord
+	// ToolSteps 是本节点输入中带工具增删的 Interactions system_input 步骤
+	ToolSteps   []json.RawMessage
+	Record      *responseRecord
+	Interaction *interactionRecord
 }
 
 // responseRecord 是 Responses 接口保存的响应对象、输入项与输出项
@@ -187,7 +190,9 @@ type responseHistory struct {
 	Interaction        bool
 	Contents           []aistudio.Content
 	InlineInstructions []string
-	Items              []storedItem
+	// ToolSteps 是续接链上按先后排列的 Interactions system_input 工具增删步骤
+	ToolSteps []json.RawMessage
+	Items     []storedItem
 	// Upstream、AccountID 与 Agent 是续接起点为 agent 后台任务时的上游 interaction ID、所属账户与 agent
 	Upstream  string
 	AccountID string
@@ -425,6 +430,7 @@ func (store *responseStateStore) Load(id string) (responseHistory, bool) {
 	for index := len(chain) - 1; index >= 0; index-- {
 		history.Contents = append(history.Contents, cloneResponseContents(chain[index].Contents)...)
 		history.InlineInstructions = append(history.InlineInstructions, chain[index].InlineInstructions...)
+		history.ToolSteps = append(history.ToolSteps, chain[index].ToolSteps...)
 		if record := chain[index].Record; record != nil {
 			history.Items = append(append(history.Items, record.Input...), record.Output...)
 		}
@@ -445,6 +451,7 @@ func (store *responseStateStore) Store(id string, previous responseHistory, resu
 		state.ParentID = ""
 		state.Contents = append(cloneResponseContents(previous.Contents), state.Contents...)
 		state.InlineInstructions = append(append([]string(nil), previous.InlineInstructions...), state.InlineInstructions...)
+		state.ToolSteps = slices.Concat(previous.ToolSteps, state.ToolSteps)
 		if state.Record != nil {
 			state.Record.Input = append(append([]storedItem(nil), previous.Items...), state.Record.Input...)
 		}
@@ -456,9 +463,15 @@ func (store *responseStateStore) Store(id string, previous responseHistory, resu
 	saved, removed := []string{id}, []string(nil)
 	for len(store.order) > responseStateCapacity {
 		evicted := store.order[0]
+		store.order[0] = ""
 		store.order = store.order[1:]
 		saved = append(saved, store.removeLocked(evicted)...)
 		removed = append(removed, evicted)
+	}
+	if cap(store.order) > responseStateCapacity*2 && len(store.order) <= responseStateCapacity {
+		compacted := make([]string, len(store.order), responseStateCapacity+1)
+		copy(compacted, store.order)
+		store.order = compacted
 	}
 	commit := store.persistLocked(saved, removed)
 	store.mu.Unlock()
@@ -470,20 +483,32 @@ func (store *responseStateStore) removeLocked(id string) []string {
 	parent, _ := store.stateLocked(id)
 	var children []string
 	for childID, parentID := range store.parents {
-		if parentID != id {
-			continue
+		if parentID == id {
+			children = append(children, childID)
 		}
+	}
+	singleChild := len(children) == 1
+	for _, childID := range children {
 		child, _ := store.stateLocked(childID)
 		child.ParentID = parent.ParentID
-		child.Contents = append(cloneResponseContents(parent.Contents), child.Contents...)
-		child.InlineInstructions = append(append([]string(nil), parent.InlineInstructions...), child.InlineInstructions...)
+		if singleChild {
+			child.Contents = append(parent.Contents, child.Contents...)
+			child.InlineInstructions = append(parent.InlineInstructions, child.InlineInstructions...)
+		} else {
+			child.Contents = append(cloneResponseContents(parent.Contents), child.Contents...)
+			child.InlineInstructions = append(append([]string(nil), parent.InlineInstructions...), child.InlineInstructions...)
+		}
+		child.ToolSteps = slices.Concat(parent.ToolSteps, child.ToolSteps)
 		if child.Record != nil && parent.Record != nil {
 			merged := *child.Record
-			merged.Input = append(append(append([]storedItem(nil), parent.Record.Input...), parent.Record.Output...), child.Record.Input...)
+			if singleChild {
+				merged.Input = append(append(parent.Record.Input, parent.Record.Output...), child.Record.Input...)
+			} else {
+				merged.Input = append(append(append([]storedItem(nil), parent.Record.Input...), parent.Record.Output...), child.Record.Input...)
+			}
 			child.Record = &merged
 		}
 		store.putLocked(childID, child)
-		children = append(children, childID)
 	}
 	delete(store.states, id)
 	delete(store.parents, id)
@@ -740,8 +765,9 @@ func (s *server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	generateRequest := prepared.generate
 	generateRequest.Unary = !request.Stream || s.responseModes().FakeStream
 	events, err := s.generate(r.Context(), generateRequest)
+	var stream eventStream
 	if err == nil && request.Stream {
-		events, _, err = awaitStreamStart(r.Context(), events)
+		stream, _, err = awaitStreamStart(r.Context(), events)
 	}
 	if err != nil {
 		if shouldWriteRequestError(r, err) {
@@ -751,7 +777,7 @@ func (s *server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	}
 	created := time.Now().Unix()
 	if request.Stream {
-		s.streamResponses(w, r, request, prepared, responseID, created, events, compaction)
+		s.streamResponses(w, r, request, prepared, responseID, created, stream, compaction)
 		return
 	}
 	result, err := consumeEvents(r.Context(), events)
@@ -923,7 +949,7 @@ func (s *server) prepareResponses(ctx context.Context, request *responsesRequest
 			return responsesPreparation{}, err
 		}
 		if model, _ := LookupPublicModel(models, request.Model); model.Capabilities["image_route"] {
-			if generateRequest.Config.ImageConfig, err = openAIImageConfig(tool.Size, tool.Quality, model.CapabilityOptions); err != nil {
+			if generateRequest.Config.ImageConfig, err = openAIImageConfig(tool.Size, tool.Quality, tool.Background, model.CapabilityOptions); err != nil {
 				return responsesPreparation{}, fmt.Errorf("image_generation: %w", err)
 			}
 		}
@@ -1265,23 +1291,25 @@ func responsesContentsWithHistory(input splitInput, hasHistory bool) ([]aistudio
 				if err != nil {
 					return nil, nil, fmt.Errorf("%s message: %w", item.Role, err)
 				}
-				var text strings.Builder
+				var texts []string
 				var media []aistudio.Part
 				for _, part := range parts {
 					if part.Text == "" {
 						media = append(media, part)
+					} else {
+						texts = append(texts, part.Text)
 					}
-					text.WriteString(part.Text)
 				}
+				text := strings.Join(texts, "\n")
 				if !hasHistory && len(contents) == 0 {
 					systemMedia = append(systemMedia, media...)
-					if text.Len() > 0 {
-						instructions = append(instructions, text.String())
+					if text != "" {
+						instructions = append(instructions, text)
 					}
 				} else {
 					var mid []aistudio.Part
-					if text.Len() > 0 {
-						mid = append(mid, aistudio.Part{Text: "<system-reminder>\n" + text.String() + "\n</system-reminder>"})
+					if text != "" {
+						mid = append(mid, aistudio.Part{Text: "<system-reminder>\n" + text + "\n</system-reminder>"})
 					}
 					mid = append(mid, media...)
 					reminders = addSystemReminderParts(contents, reminders, mid)
@@ -2125,6 +2153,9 @@ func (o *responsesOutput) addSearch(queries []string, grounding *aistudio.Ground
 		return
 	}
 	sources, _ := o.search["sources"].([]map[string]any)
+	if sources == nil {
+		sources = []map[string]any{}
+	}
 	for _, source := range responseWebSearchSources(*grounding) {
 		if !slices.ContainsFunc(sources, func(known map[string]any) bool { return known["url"] == source["url"] }) {
 			sources = append(sources, source)
@@ -2202,7 +2233,7 @@ func newResponsesWriter(w http.ResponseWriter, id string, created int64, request
 	}
 }
 
-func (s *server) streamResponses(w http.ResponseWriter, r *http.Request, request responsesRequest, prepared responsesPreparation, id string, created int64, events <-chan aistudio.Event, compaction map[string]any) {
+func (s *server) streamResponses(w http.ResponseWriter, r *http.Request, request responsesRequest, prepared responsesPreparation, id string, created int64, events eventStream, compaction map[string]any) {
 	stream, err := openStream(w, sseHeartbeat)
 	defer stream.stop()
 	if err != nil {
@@ -2220,7 +2251,7 @@ func (s *server) streamResponses(w http.ResponseWriter, r *http.Request, request
 }
 
 // streamOutput 写出输出项事件与终止事件并保存最终响应，report 决定生成出错时是否写出 response.failed；返回生成或写出的错误
-func (s *server) streamOutput(ctx context.Context, writer *responsesStreamWriter, prepared responsesPreparation, events <-chan aistudio.Event, compaction map[string]any, report func(error) bool) error {
+func (s *server) streamOutput(ctx context.Context, writer *responsesStreamWriter, prepared responsesPreparation, events eventStream, compaction map[string]any, report func(error) bool) error {
 	writer.prefix = outputPrefix(compaction, prepared)
 	for index, item := range writer.prefix {
 		if item["type"] == "mcp_call" {
@@ -2236,7 +2267,7 @@ func (s *server) streamOutput(ctx context.Context, writer *responsesStreamWriter
 			return err
 		}
 	}
-	result, err := consumeStreamEvents(ctx, events, writer.live)
+	result, err := collectStreamEvents(ctx, events, writer.live, false)
 	if err != nil {
 		if report(err) {
 			_ = writer.failed(err)
@@ -2274,25 +2305,57 @@ func (writer *responsesStreamWriter) emit(eventType string, payload map[string]a
 		payload["response"] = responseView(response, writer.request.Include)
 	}
 	payload["type"] = eventType
-	payload["sequence_number"] = writer.sequence.Add(1) - 1
 	if writer.w == nil {
+		payload["sequence_number"] = writer.sequence.Add(1) - 1
 		return nil
 	}
-	return writeSSE(writer.w, eventType, officialOrder("responses", payload))
+	return writer.write(func(sequence int64) ([]byte, error) {
+		payload["sequence_number"] = sequence
+		data, err := json.Marshal(officialOrder("responses", payload))
+		if err != nil {
+			return nil, err
+		}
+		return append(append(sseFrameStart(eventType, len(data)), data...), "\n\n"...), nil
+	})
 }
 
-// textDelta 写出正文的 response.output_text.delta 事件，字节与按官方字段顺序编码的同一事件相同
+// write 取下一个序号交给 build 生成帧并写出；流式响应在与心跳互斥的写锁内取号，序号的先后与写出的先后一致
+func (writer *responsesStreamWriter) write(build func(sequence int64) ([]byte, error)) error {
+	next := func() ([]byte, error) { return build(writer.sequence.Add(1) - 1) }
+	if stream, ok := writer.w.(*streamKeepalive); ok {
+		return stream.writeFrame(next)
+	}
+	frame, err := next()
+	if err != nil {
+		return err
+	}
+	return writeSSEFrame(writer.w, frame)
+}
+
+// textDelta 写出正文的 response.output_text.delta 事件
 func (writer *responsesStreamWriter) textDelta(text string) error {
-	sequence := writer.sequence.Add(1) - 1
+	return writer.deltaEvent("response.output_text.delta", writer.output.message, `,"content_index":0,"delta":`, text, `,"logprobs":[]`)
+}
+
+// reasoningDelta 写出思考摘要的 response.reasoning_summary_text.delta 事件
+func (writer *responsesStreamWriter) reasoningDelta(text string) error {
+	return writer.deltaEvent("response.reasoning_summary_text.delta", writer.output.reasoning, `,"summary_index":0,"delta":`, text, "")
+}
+
+// deltaEvent 写出 item 的文本增量事件，字节与按官方字段顺序编码的同一事件相同；field 为 sequence_number 之前的字段，tail 为其后的字段
+func (writer *responsesStreamWriter) deltaEvent(eventType string, item map[string]any, field, text, tail string) error {
 	if writer.w == nil {
+		writer.sequence.Add(1)
 		return nil
 	}
-	frame := sseFrameStart("response.output_text.delta", 192+len(text))
-	frame = appendJSONString(append(frame, `{"type":"response.output_text.delta","item_id":`...), writer.output.message["id"].(string))
-	frame = strconv.AppendInt(append(frame, `,"output_index":`...), int64(writer.index(writer.output.message)), 10)
-	frame = appendJSONString(append(frame, `,"content_index":0,"delta":`...), text)
-	frame = strconv.AppendInt(append(frame, `,"sequence_number":`...), sequence, 10)
-	return writeSSEFrame(writer.w, append(frame, `,"logprobs":[]}`+"\n\n"...))
+	return writer.write(func(sequence int64) ([]byte, error) {
+		frame := sseFrameStart(eventType, 192+len(text))
+		frame = appendJSONString(append(append(append(frame, `{"type":"`...), eventType...), `","item_id":`...), item["id"].(string))
+		frame = strconv.AppendInt(append(frame, `,"output_index":`...), int64(writer.index(item)), 10)
+		frame = appendJSONString(append(frame, field...), text)
+		frame = strconv.AppendInt(append(frame, `,"sequence_number":`...), sequence, 10)
+		return append(append(frame, tail...), "}\n\n"...), nil
+	})
 }
 
 // index 返回输出项在响应 output 中的位置
@@ -2328,9 +2391,7 @@ func (writer *responsesStreamWriter) live(event aistudio.Event) error {
 		if event.Text == "" {
 			return nil
 		}
-		return writer.emit("response.reasoning_summary_text.delta", map[string]any{
-			"item_id": writer.output.reasoning["id"], "output_index": writer.index(writer.output.reasoning), "summary_index": 0, "delta": event.Text,
-		})
+		return writer.reasoningDelta(event.Text)
 	case aistudio.EventText:
 		return writer.textDelta(event.Text)
 	case aistudio.EventGrounding:
