@@ -269,12 +269,7 @@ func (copies *TemporaryFileCopies) cleanup(parent context.Context) error {
 			group.Go(func() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				cleanupCtx, cancel := context.WithTimeout(parent, driveCleanupTimeout)
-				defer cancel()
-				cleanupCtx = ContextWithAccountLease(cleanupCtx, copies.lease)
-				deleteErr := copies.client.deleteDriveFile(
-					cleanupCtx, copies.lease.Account().ID, token, copy.id,
-				)
+				deleteErr := copies.deleteCopy(parent, token, copy.id)
 				if driveFileNotFound(deleteErr, "DriveDelete") {
 					deleteErr = nil
 				}
@@ -300,6 +295,38 @@ func (copies *TemporaryFileCopies) cleanup(parent context.Context) error {
 		copies.err = errors.Join(errs...)
 	})
 	return copies.err
+}
+
+// deleteCopy 以 token 删除一个临时 Drive 副本；DriveDelete 以 401 拒绝时失效账户缓存中的该令牌，重新申请后再删一次，申请到的仍是 token 时不重试
+// 缓存按取得时刻计有效期，上游可能提前判令牌失效，不失效缓存时同账户之后的清理会一直沿用同一个失效令牌
+func (copies *TemporaryFileCopies) deleteCopy(parent context.Context, token, fileID string) error {
+	account := copies.lease.Account()
+	remove := func(use string) error {
+		ctx, cancel := context.WithTimeout(parent, driveCleanupTimeout)
+		defer cancel()
+		return copies.client.deleteDriveFile(ContextWithAccountLease(ctx, copies.lease), account.ID, use, fileID)
+	}
+	err := remove(token)
+	if token == "" || !driveDeleteUnauthorized(err) {
+		return err
+	}
+	copies.client.invalidateDriveToken(account.ID, token)
+	tokenCtx, cancel := context.WithTimeout(ContextWithAccountLease(parent, copies.lease), driveCleanupTimeout)
+	fresh, refreshErr := copies.client.fetchDriveTokenFor(tokenCtx, account.ID, account, copies.lease.AuthGeneration())
+	cancel()
+	if refreshErr != nil {
+		return errors.Join(err, refreshErr)
+	}
+	if fresh == token {
+		return err
+	}
+	return remove(fresh)
+}
+
+// driveDeleteUnauthorized 判断 DriveDelete 以 401 拒绝了所用的 access token
+func driveDeleteUnauthorized(err error) bool {
+	var rpcError *RPCError
+	return errors.As(err, &rpcError) && rpcError.Method == "DriveDelete" && rpcError.StatusCode == http.StatusUnauthorized
 }
 
 // ForgetMissingInlineMedia 在生成请求返回 404 时查询本次复用的内联附件文件，解除 Drive 中已不存在的文件的绑定，返回是否有复用的文件已不存在
