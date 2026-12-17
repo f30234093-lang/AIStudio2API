@@ -29,7 +29,7 @@ func Open(path string, log func(level, message string, attrs ...any)) (*Store, e
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	db, _, err := sqlitedb.Open(path, schema, 0)
+	db, _, err := sqlitedb.Open(path, schema, 16)
 	if err != nil {
 		return nil, fmt.Errorf("初始化续接状态库: %w", err)
 	}
@@ -40,7 +40,6 @@ func Open(path string, log func(level, message string, attrs ...any)) (*Store, e
 	return &Store{db: db, log: log, index: index}, nil
 }
 
-// readIndex 按保存顺序读出全部节点的 ID 与续接起点
 func readIndex(db *sql.DB) ([]api.StateNode, error) {
 	rows, err := db.Query(`SELECT id, parent FROM nodes ORDER BY seq`)
 	if err != nil {

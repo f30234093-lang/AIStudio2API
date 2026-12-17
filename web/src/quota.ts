@@ -11,7 +11,6 @@ const exhaustedKinds = new Set(['每日限额', '套餐限额', '无配额'])
 // usableStates 是可以接收请求的账户状态，cooldown 的账户按各模型的冷却判断
 const usableStates = new Set<Account['state']>(['ready', 'busy', 'cooldown'])
 
-// usableAccount 判断账户已启用且处于可以接收请求的状态
 export function usableAccount(account: Account): boolean {
   return account.enabled && usableStates.has(account.state)
 }
@@ -28,7 +27,6 @@ export interface QuotaEntry {
   cooldown?: Cooldown | undefined
 }
 
-// PoolModel 是号池中一个模型的账户分布
 export interface PoolModel {
   id: string
   total: number
@@ -41,29 +39,42 @@ export interface PoolModel {
   entries: QuotaEntry[]
 }
 
-// activeCooldowns 返回各账户各模型当前生效、结束最晚的冷却：Playground 冷却记在模型 ID 上，-build 模型的冷却记在 -build 模型 ID 上（assistant 通道）；Build 代理通道的冷却不计入
+// parsedUntil 缓存冷却对象到期时间戳（毫秒），避免列表聚合与排序重复调用 Date.parse
+const parsedUntil = new WeakMap<Cooldown, number>()
+
+function cooldownUntil(cooldown: Cooldown): number {
+  let ts = parsedUntil.get(cooldown)
+  if (ts === undefined) {
+    ts = Date.parse(cooldown.until)
+    parsedUntil.set(cooldown, ts)
+  }
+  return ts
+}
+
+// activeCooldowns 返回各账户各模型当前生效且结束最晚的冷却
+// Playground 记在模型 ID 上，-build 记在 -build 模型 ID 上（assistant 通道），Build 代理通道冷却不计入
 export function activeCooldowns(
   cooldowns: Cooldown[],
   now: number,
 ): Map<string, Map<string, Cooldown>> {
   const result = new Map<string, Map<string, Cooldown>>()
   for (const cooldown of cooldowns) {
-    if (cooldown.channel === 'build' || Date.parse(cooldown.until) <= now) continue
+    if (cooldown.channel === 'build') continue
+    const until = cooldownUntil(cooldown)
+    if (until <= now) continue
     let models = result.get(cooldown.account_id)
     if (models === undefined) result.set(cooldown.account_id, (models = new Map()))
     const current = models.get(cooldown.model_id)
-    if (current === undefined || Date.parse(cooldown.until) > Date.parse(current.until))
+    if (current === undefined || until > cooldownUntil(current))
       models.set(cooldown.model_id, cooldown)
   }
   return result
 }
 
-// cooldownStatus 返回冷却对应的额度状态
 function cooldownStatus(cooldown: Cooldown): 'cooling' | 'exhausted' {
   return exhaustedKinds.has(splitReason(cooldown.reason).category) ? 'exhausted' : 'cooling'
 }
 
-// quotaEntry 返回账户在模型上的额度状态
 function quotaEntry(account: Account, cooldown: Cooldown | undefined): QuotaEntry {
   if (!usableAccount(account)) return { account, status: 'unavailable', cooldown }
   if (cooldown === undefined) return { account, status: 'available' }
@@ -101,7 +112,7 @@ export function poolModels(
       model[entry.status]++
       model.entries.push(entry)
       if (entry.cooldown && entry.status !== 'unavailable') {
-        const until = Date.parse(entry.cooldown.until)
+        const until = cooldownUntil(entry.cooldown)
         if (model.recovery === 0 || until < model.recovery) model.recovery = until
       }
     }
@@ -109,7 +120,8 @@ export function poolModels(
   return pool
 }
 
-// quotaModel 把请求中的模型名对应到号池中的模型：去掉思考强度后缀，公开 API 提供的模型再去掉 -search 或 -build 后缀；不提供的模型保留原名，不记到其他模型
+// quotaModel 把请求模型名映射到号池模型：先去思考强度后缀，公开 API 提供的模型再去 -search 或 -build 后缀
+// 非公开模型保留原名，不归并到其他模型
 export function quotaModel(
   id: string,
   pool: Map<string, PoolModel>,
@@ -121,7 +133,6 @@ export function quotaModel(
   return pool.has(stripped) ? stripped : plain
 }
 
-// PoolAccount 是号池中一个账户在各模型上的额度分布
 export interface PoolAccount {
   account: Account
   total: number
@@ -161,19 +172,18 @@ export function poolAccounts(
       row[entry.status]++
       if (entry.status !== 'cooling' && entry.status !== 'exhausted') continue
       row.entries.push(entry)
-      const until = Date.parse(entry.cooldown!.until)
+      const until = cooldownUntil(entry.cooldown!)
       if (row.recovery === 0 || until < row.recovery) row.recovery = until
     }
     row.entries.sort(
       (left, right) =>
-        Date.parse(left.cooldown!.until) - Date.parse(right.cooldown!.until) ||
+        cooldownUntil(left.cooldown!) - cooldownUntil(right.cooldown!) ||
         left.cooldown!.model_id.localeCompare(right.cooldown!.model_id),
     )
     return row
   })
 }
 
-// pairTotals 按 key 汇总用量组合的请求、限流与 Token
 export function pairTotals(
   pairs: UsagePair[],
   key: (pair: UsagePair) => string,
@@ -190,15 +200,30 @@ export function pairTotals(
   return totals
 }
 
+// timeFormats 与 relativeFormats 按语言缓存 Intl 格式化器，避免长列表逐行重复构造
+const timeFormats = new Map<string, Intl.DateTimeFormat>()
+const relativeFormats = new Map<string, Intl.RelativeTimeFormat>()
+
 // recoveryTime 返回恢复时刻的本地时间，与 now 同一天时只显示时分
 export function recoveryTime(until: number, now: number, locale: string): string {
-  const sameDay = new Date(until).toDateString() === new Date(now).toDateString()
-  return new Intl.DateTimeFormat(locale, {
-    ...(sameDay ? {} : { month: 'numeric', day: 'numeric' }),
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).format(until)
+  const untilDate = new Date(until)
+  const nowDate = new Date(now)
+  const sameDay =
+    untilDate.getFullYear() === nowDate.getFullYear() &&
+    untilDate.getMonth() === nowDate.getMonth() &&
+    untilDate.getDate() === nowDate.getDate()
+  const key = `${locale}:${sameDay ? '1' : '0'}`
+  let format = timeFormats.get(key)
+  if (format === undefined) {
+    format = new Intl.DateTimeFormat(locale, {
+      ...(sameDay ? {} : { month: 'numeric', day: 'numeric' }),
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+    timeFormats.set(key, format)
+  }
+  return format.format(until)
 }
 
 // recoveryRelative 返回距恢复时刻的相对时间，一小时内按分钟，一天内按小时，其余按天
@@ -210,5 +235,10 @@ export function recoveryRelative(until: number, now: number, locale: string): st
       : seconds < 86_400
         ? [Math.round(seconds / 3600), 'hour' as const]
         : [Math.round(seconds / 86_400), 'day' as const]
-  return new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(value, unit)
+  let format = relativeFormats.get(locale)
+  if (format === undefined) {
+    format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+    relativeFormats.set(locale, format)
+  }
+  return format.format(value, unit)
 }

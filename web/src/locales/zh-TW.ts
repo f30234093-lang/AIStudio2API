@@ -1,6 +1,5 @@
 import type { TranslationKey } from './zh-CN'
 
-// messages 是界面文案与管理接口错误码文案
 export const messages: Record<TranslationKey, string> = {
   'auth.username': '使用者名稱',
   'auth.password': '密碼',
@@ -195,7 +194,7 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.browserSignedOut': '未登入 AI Studio',
   'accounts.rescan': '重新尋找',
   'accounts.alreadyImported': '已匯入',
-  'accounts.signInUpdates': '需要登入：匯入後直接更新這個帳戶的 Cookie，各模型的冷卻保留',
+  'accounts.signInUpdates': '需要登入：匯入後直接更新這個帳號的 Cookie，各模型的冷卻保留',
   'accounts.remoteAddHelp': '在另一台電腦登入後傳送到這裡',
   'accounts.pasteStep1': '在已登入 AI Studio 的瀏覽器安裝 Cookie 擴充功能，例如 Cookie-Editor',
   'accounts.pasteStep2': '開啟 aistudio.google.com，用擴充功能匯出 Cookie 並貼到下方',
@@ -207,6 +206,9 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.selectAll': '全選',
   'accounts.deselectAll': '取消全選',
   'accounts.reason': '原因',
+  'accounts.verifyCheckFailed': '核對沒成功',
+  'accounts.verifyCheckNext':
+    '完成驗證後關閉視窗，會再核對一次；也可以取消工作，在 AI Studio 官網完成驗證後到帳號頁重新整理這個帳號',
   'accounts.refresh': '立即重新整理',
   'accounts.refreshAll': '全部重新整理',
   'accounts.refreshed': '已重新整理 {name}：方案 {tier}，模型 {models} 個',
@@ -219,6 +221,21 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.selectedCount': '已選 {count} 個',
   'accounts.totalCount': '{count} 個帳號',
   'accounts.totalCountOne': '1 個帳號',
+  'accounts.sort': '排序',
+  'accounts.sortName': '名稱',
+  'accounts.sortAdded': '加入時間',
+  'accounts.sortState': '狀態',
+  'accounts.sortTier': '等級',
+  'accounts.sortClickAgain': '再按一次：{direction}',
+  'accounts.sortNameAsc': 'A → Z',
+  'accounts.sortNameDesc': 'Z → A',
+  'accounts.sortAddedAsc': '最早加入在前',
+  'accounts.sortAddedDesc': '最新加入在前',
+  'accounts.sortStateAsc': '需處理的在前',
+  'accounts.sortStateDesc': '就緒的在前',
+  'accounts.sortTierAsc': 'Ultra 在前',
+  'accounts.sortTierDesc': 'Free 在前',
+  'accounts.addedDate': '{date} 加入',
   'accounts.bulk': '批次操作',
   'accounts.bulkEnabled': '已啟用 {count} 個帳號，{failed} 個失敗',
   'accounts.bulkDisabled': '已停用 {count} 個帳號，{failed} 個失敗',
@@ -307,6 +324,12 @@ export const messages: Record<TranslationKey, string> = {
   'logs.reply': '回覆',
   'logs.outputTotal': '輸出合計',
   'logs.averageSpeed': '平均速度',
+  'logs.speedWarn.buffered':
+    '上游先產生了大部分內容再集中回傳，這個數依整次請求耗時計算，比實際輸出速度低',
+  'logs.speedWarn.stalled':
+    '首個 Token 後輸出途中出現較長停頓，這個數包含停頓時間，比實際輸出速度低',
+  'logs.speedNote.whole_request':
+    '依從向上游發出請求到最後一塊到達的整段時間計算，包含首個 Token 前的處理時間，比實際輸出速度低',
   'logs.firstToken': '首個 Token',
   'logs.firstTokenShort': '首個 Token',
   'logs.details': '詳細資料',
@@ -479,7 +502,7 @@ export const messages: Record<TranslationKey, string> = {
   'models.noMethods': '無法經 API 呼叫',
   'models.noMethodsHelp': '上游沒有為這個模型提供可呼叫的方法',
   'models.paidKeyOnly': '僅限付費 API key',
-  'models.paidKeyOnlyHelp': '官網只對付費 API key 開放這個模型，本服務以帳戶登入使用，無法呼叫',
+  'models.paidKeyOnlyHelp': '官網只對付費 API key 開放這個模型，本服務以帳號登入使用，無法呼叫',
   'models.hidden': '官網隱藏',
   'models.hiddenHelp':
     'AI Studio 官網尚未公開這個模型；服務確認帳號可以使用後將它加入清單，官網公開後改用官網的模型資訊',
@@ -554,12 +577,24 @@ export const messages: Record<TranslationKey, string> = {
   'settings.waaBackendSpiderMonkey': 'SpiderMonkey',
   'settings.waaBackendHelp':
     'WAA 是 AI Studio 官網每次生成前執行的驗證程式；SpiderMonkey 在服務程序內執行它，不需要 Camoufox，每個帳號約占 150 MB 記憶體；Camoufox 為每個帳號在背景開啟一個官網頁面執行它，每個帳號約占 0.5 GB 記憶體，首次使用時下載 Camoufox。兩種方式登入帳號都要用瀏覽器',
+  'settings.section.advanced': '進階',
+  'settings.camoufoxOnlyHint': '在「執行與通道」中將 WAA 後端選為 Camoufox 後可用',
+  'settings.camoufoxHeaded': '有頭模式',
+  'settings.camoufoxHeadedHelp':
+    '開啟後，每個使用中的帳號各開啟一個瀏覽器視窗，可即時看到 AI Studio 頁面與對話過程，用來排查問題；關閉視窗會中斷該帳號正在處理的請求。開啟期間服務會使用系統剪貼簿貼上提示詞，你複製的內容可能被覆寫；視窗最小化時瀏覽器會放慢頁面，請求會慢幾秒。關閉此項時以無頭方式在背景執行',
+  'settings.camoufoxHeadedNoDisplay':
+    '這台裝置沒有圖形介面（例如無桌面的 Linux 或 Docker），開啟後仍以無頭方式執行',
+  'settings.camoufoxBrowserMode': '瀏覽器執行個體方式',
+  'settings.camoufoxBrowserModeHelp':
+    '「每個帳號一個瀏覽器」（預設）為每個帳號單獨開啟一個瀏覽器；「多個帳號共用一個瀏覽器」讓各帳號在同一個瀏覽器中彼此隔離執行，開啟有頭模式時每個帳號仍會開啟各自獨立的可見視窗，3 個以上帳號時啟動更快、記憶體用量更低；只有 1 到 2 個帳號時，每個帳號一個瀏覽器較省',
+  'settings.camoufoxBrowserModeIsolated': '每個帳號一個瀏覽器',
+  'settings.camoufoxBrowserModeShared': '多個帳號共用一個瀏覽器',
   'settings.helpFor': '{label}的說明',
   'settings.section.runtime': '執行與通道',
   'settings.section.models': '模型與協定',
   'settings.workerCapacity': 'Worker 容量',
   'settings.workerCapacityHelp':
-    '滑桿兩端為常駐 Worker 數與尖峰 Worker 上限：常駐數是服務啟動後預熱的帳號數，尖峰是高峰期最多同時執行的 Worker 數。Camoufox 同時啟動數是同時冷啟動的 Worker 數，每個帳號的同時請求數是一個帳號同時執行的請求數',
+    '滑桿兩端為常駐 Worker 數與尖峰 Worker 上限：常駐數是服務啟動後預熱並保持運行的帳號數（設為 0 時不預熱，收到請求後按需啟動並在閒置逾時後關閉），尖峰是高峰期最多同時執行的 Worker 數。Camoufox 同時啟動數是同時冷啟動的 Worker 數，每個帳號的同時請求數是一個帳號同時執行的請求數',
   'settings.capacitySummary': '最多同時處理 {requests} 個請求，共 {accounts} 個帳號',
   'settings.capacitySummaryOne': '最多同時處理 {requests} 個請求，共 1 個帳號',
   'settings.accountOrderDrag': '拖曳 {account} 調整順序',
@@ -577,6 +612,15 @@ export const messages: Record<TranslationKey, string> = {
   'settings.maxQuotaSwitchesOff': '不限',
   'settings.maxQuotaSwitchesCount': '換號次數',
   'settings.maxQuotaSwitchesUnit': '次',
+  'settings.fileSharing': '檔案分享連結',
+  'settings.fileSharingHelp':
+    '開啟後，上傳的檔案與產生的影片設為「知道連結的任何人均可檢視」，結果附 Google 雲端硬碟連結，不必登入就能直接預覽或播放。單次請求可用 share=true 或 share=false 個別指定；關閉時不分享，請求帶 share=true 會報錯',
+  'settings.fileSharingUploads': '上傳的檔案',
+  'settings.fileSharingVideos': '產生的影片',
+  'settings.maxHighDemandSwitches': '高負載換號上限',
+  'settings.maxHighDemandSwitchesHelp':
+    '上游回傳 503（模型目前負載過高）時，一個請求最多換幾次帳號；與換號次數上限相同時兩類失敗共用次數，0 表示不換號，直接把 503 交給用戶端',
+  'settings.maxHighDemandSwitchesShared': '與換號次數上限相同',
   'settings.accountSwitchInterval': '換號最短間隔',
   'settings.accountSwitchIntervalHelp':
     '一個請求換號時，下一個帳號至少等這麼久再向 Google 發出請求，避免幾秒內連續換遍帳號',
@@ -2155,7 +2199,7 @@ export const messages: Record<TranslationKey, string> = {
   'settings.accountSearch': '搜尋帳號',
   'settings.accountNone': '沒有符合的帳號',
   'settings.keyAccountsClear': '改為可用全部帳號',
-  'settings.hedgeModelsNone': '未選擇模型',
+  'settings.hedgeModelsNone': '可自動續寫的模型',
   'settings.hedgeModelsSome': '指定模型',
   'settings.modelSearch': '搜尋模型',
   'settings.modelNone': '沒有符合的模型',
@@ -2210,6 +2254,11 @@ export const messages: Record<TranslationKey, string> = {
     '等待結果時每 10 秒寫出一個換行，避免反向代理因長時間無資料而中斷連線',
   'settings.fakeStreamHelp':
     '串流請求先取得完整結果再以串流輸出，等待期間傳送心跳，生成失敗時換帳號重試',
+  'settings.outputContinuationStep': '長輸出每輪上限',
+  'settings.outputContinuationStepHelp':
+    '每一輪最多輸出的 token 數，超過後自動續寫下一輪，官網是 32768',
+  'settings.outputContinuationStepOfficial': '32768（與官網相同）',
+  'settings.outputContinuationStepPresets': '選擇預設值',
   'settings.youtubeLinksHelp': '把使用者訊息文字中的 YouTube 連結作為影片傳送給模型',
   'settings.initTimeoutHelp': '單一帳號 WAA 初始化的最長時間。',
   'settings.requestTimeoutHelp':
@@ -2321,6 +2370,13 @@ export const messages: Record<TranslationKey, string> = {
   'usage.successRate': '成功率',
   'usage.successRateHelp': '成功 ÷（請求 − 用戶端取消）。工具呼叫、達到輸出上限與上游終止都算成功',
   'usage.tokens': 'Token',
+  'usage.upstreamCalls': '上游呼叫',
+  'usage.upstreamCallsHelp':
+    '發往 AI Studio 的生成呼叫次數，含失敗後換帳號重試與備用請求的每一次，按每次呼叫所用的帳號計',
+  'usage.upstreamRate': '上游成功率',
+  'usage.upstreamRateHelp': '上游呼叫中成功的比例，不計被取消的呼叫',
+  'usage.searches': '搜尋',
+  'usage.searchesHelp': '執行了 Google 搜尋的請求數（回覆帶有搜尋來源）',
   'usage.throughput': '目前處理量',
   'usage.throughputHelp': '最近 {minutes} 分鐘內平均每分鐘完成的請求數與 Token 數',
   'usage.recentMinutes': '最近 {minutes} 分鐘',

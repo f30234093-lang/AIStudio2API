@@ -9,10 +9,10 @@ import (
 	"github.com/Mag1cFall/AIStudio2API/internal/aistudio"
 )
 
-// maxChatChoices 是 Chat n 的上限
 const maxChatChoices = 128
 
-// chatChoices 是一次请求按 n 并发启动的生成，任一生成失败时整个请求按首个错误失败
+// chatChoices 管理单次请求按 n 并发启动的多路生成，任一路失败即取消其余路并记录首个错误
+// once 保证 err 仅写入一次并触发 cancel；running 跟踪各上游生产协程退出
 type chatChoices struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -22,10 +22,33 @@ type chatChoices struct {
 	running sync.WaitGroup
 }
 
-// startChatChoices 在各自 goroutine 中启动每个 choice 并立即读取其事件，非流式请求等待各 Generate 返回，流式请求等待首个就绪的 choice
+// startChatChoices 为每个 choice 启动独立生成与事件转发协程；带 Seed 时按序号递增以区分候选
+// 非流式等待全部 Generate 返回，流式仅等待首个就绪或首个错误
 func (s *server) startChatChoices(ctx context.Context, request aistudio.GenerateRequest, count int, stream bool) *chatChoices {
 	choices := &chatChoices{streams: make([]eventStream, count)}
 	choices.ctx, choices.cancel = context.WithCancel(ctx)
+	if count == 1 {
+		upstream, err := s.generate(choices.ctx, request)
+		source := eventStream{ch: upstream}
+		if err == nil && stream {
+			source, _, err = awaitStreamStart(choices.ctx, upstream)
+		}
+		if err != nil {
+			choices.fail(err)
+			if upstream != nil {
+				go func() {
+					for range upstream {
+					}
+				}()
+			}
+			failed := make(chan aistudio.Event, 1)
+			failed <- aistudio.Event{Kind: aistudio.EventError, Err: err}
+			close(failed)
+			source = eventStream{ch: failed}
+		}
+		choices.streams[0] = source
+		return choices
+	}
 	started := make(chan error, count)
 	for index := range count {
 		choice := request
@@ -115,7 +138,6 @@ func relayEvents(ctx context.Context, source eventStream, out chan<- aistudio.Ev
 	close(out)
 }
 
-// fail 记录首个错误并取消其余生成
 func (choices *chatChoices) fail(err error) {
 	choices.once.Do(func() {
 		choices.err = err
@@ -126,6 +148,14 @@ func (choices *chatChoices) fail(err error) {
 // run 并发消费各 choice 的事件流并按 index 返回结果
 func (choices *chatChoices) run(consume func(int, eventStream) (generationResult, error)) ([]generationResult, error) {
 	results := make([]generationResult, len(choices.streams))
+	if len(choices.streams) == 1 {
+		result, err := consume(0, choices.streams[0])
+		if err != nil {
+			choices.fail(err)
+		}
+		results[0] = result
+		return results, choices.err
+	}
 	var wait sync.WaitGroup
 	for index, stream := range choices.streams {
 		wait.Add(1)
@@ -197,7 +227,6 @@ func choicesUsage(results []generationResult) *aistudio.Usage {
 	return total
 }
 
-// addModalityTokens 返回两组模态 token 数按模态相加的结果
 func addModalityTokens(base, added []aistudio.ModalityTokenCount) []aistudio.ModalityTokenCount {
 	sum := slices.Clone(base)
 	for _, count := range added {

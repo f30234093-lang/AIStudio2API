@@ -2,7 +2,6 @@ package aistudio
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +28,14 @@ type RequestOptions struct {
 	StripThoughtSignatures bool
 	ContinuationRewrite    bool
 	ContinuationPrompt     string
+	// ContinuationStep 是自动续写每轮的输出 token 数，0 表示按官网每轮 32768
+	ContinuationStep int64
+	// FileSharing 表示允许把上传的文件与生成的视频设为知道链接的任何人可查看
+	FileSharing bool
+	// FileSharingUploads 表示允许分享时，没有指定 share 的上传也分享
+	FileSharingUploads bool
+	// FileSharingVideos 表示允许分享时，没有指定 share 的视频任务也分享结果视频
+	FileSharingVideos bool
 	// SystemPrompts 是按模型并入系统指令的系统提示词
 	SystemPrompts SystemPrompts
 	// ClientPrompts 是并入按模型系统提示词之前依次套用的客户端规则
@@ -42,7 +49,8 @@ func (opts RequestOptions) systemPrompt(modelID string, search bool) SystemPromp
 	return prompt
 }
 
-// PooledService 在账户租约内调用协议客户端
+// PooledService 在账户池并发槽位租约内调用协议客户端，可跨 goroutine 并发使用
+// options 经 atomic.Pointer 无锁读写；inlineMediaMu 保护 inlineMediaUses；omniVideos 为 sync.Map
 type PooledService struct {
 	pool   *AccountPool
 	client *Client
@@ -54,6 +62,8 @@ type PooledService struct {
 	inlineMediaMu sync.Mutex
 	// inlineMediaUses 是本进程进行中的请求引用的内联附件文件 ID 与引用数
 	inlineMediaUses map[string]int
+	// asyncInlineUploads 追踪后台异步上传到 Drive 的小附件协程
+	asyncInlineUploads sync.WaitGroup
 }
 
 // SetRequestOptions 原子替换后续请求与目录同步使用的行为选项，不中断进行中的请求
@@ -78,10 +88,8 @@ func (s *PooledService) ClearHiddenModels() int {
 	changed := s.pool.ClearHiddenModels()
 	for _, accountID := range changed {
 		s.client.ClearHiddenModels(accountID)
-		if source := s.client.modelCatalogSource(accountID); len(source) > 0 {
-			if err := s.pool.SaveCatalogCache(accountID, source); err != nil {
-				slog.Warn("账户模型目录缓存保存失败", "account", accountID, "error", err)
-			}
+		if err := s.pool.SaveCatalogCache(accountID, s.client.modelCatalogSource(accountID)); err != nil {
+			slog.Warn("账户模型目录缓存保存失败", "account", accountID, "error", err)
 		}
 	}
 	return len(changed)
@@ -103,10 +111,8 @@ func (s *PooledService) RefreshBuildCatalog(ctx context.Context, accountID strin
 	if err := s.pool.SetBuildCatalog(accountID, models); err != nil {
 		return false, err
 	}
-	if source := s.client.modelCatalogSource(accountID); len(source) > 0 {
-		if err := s.pool.SaveCatalogCache(accountID, source); err != nil {
-			slog.Warn("账户模型目录缓存保存失败", "account", accountID, "error", err)
-		}
+	if err := s.pool.SaveCatalogCache(accountID, s.client.modelCatalogSource(accountID)); err != nil {
+		slog.Warn("账户模型目录缓存保存失败", "account", accountID, "error", err)
 	}
 	return len(models) > 0, nil
 }
@@ -135,7 +141,8 @@ type WorkerProtectedTransportOptions struct {
 	SetupTimeout time.Duration
 }
 
-// WorkerProtectedTransport 将 fresh proof 交给同租约 HTTP 传输
+// WorkerProtectedTransport 为受保护请求取得 fresh WAA proof 后经账户运行时发送
+// setupTimeout 经 atomic.Int64 保存实时会话建连超时（纳秒），供热更新无锁读取
 type WorkerProtectedTransport struct {
 	transport    *MakerSuiteHTTPTransport
 	workers      ProtectedPreparerProvider
@@ -153,7 +160,7 @@ var _ RequestContextProvider = (*PoolRequestContextProvider)(nil)
 var _ ProtectedTransport = (*WorkerProtectedTransport)(nil)
 var _ TitleProtectedTransport = (*WorkerProtectedTransport)(nil)
 
-// NewPooledService 创建多账户协议服务
+// NewPooledService 创建多账户协议服务，并将账户池已恢复的权益与模型目录缓存同步到 client
 func NewPooledService(pool *AccountPool, client *Client) *PooledService {
 	for accountID, tier := range pool.cachedBenefitTiers() {
 		client.setBenefitTier(accountID, tier)
@@ -164,12 +171,11 @@ func NewPooledService(pool *AccountPool, client *Client) *PooledService {
 	return &PooledService{pool: pool, client: client}
 }
 
-// NewPoolRequestContextProvider 创建账户协议上下文提供者
 func NewPoolRequestContextProvider(pool *AccountPool) *PoolRequestContextProvider {
 	return &PoolRequestContextProvider{pool: pool}
 }
 
-// NewWorkerProtectedTransport 创建基于 lazy WAA preparer 的受保护传输
+// NewWorkerProtectedTransport 创建受保护传输，初始化同对话 Rerun 追踪器与初始建连超时
 func NewWorkerProtectedTransport(options WorkerProtectedTransportOptions) *WorkerProtectedTransport {
 	transport := &WorkerProtectedTransport{
 		transport: options.Transport, workers: options.Workers, runs: newPageRuns(),
@@ -178,18 +184,20 @@ func NewWorkerProtectedTransport(options WorkerProtectedTransportOptions) *Worke
 	return transport
 }
 
-// DoProtected 写入 fresh proof 后经账户的 WAA 运行时发送 GenerateContent、Build 代理或写代码助手请求，binding 与写入页面输入框的提示词取自关联函数结果后的 contents，页面提示词为最后一个轮次的文本；账户页面再次运行同一对话的 GenerateContent 按官网 Rerun 不写入提示词
+// DoProtected 写入 fresh proof 后经账户 WAA 运行时发送受保护生成请求（Playground/Build/写代码助手）
+// - binding 与页面提示词均取自关联函数结果后的 contents，页面提示词为最后一轮文本
+// - 同一账户页面重跑同一对话的 GenerateContent 时按官网 Rerun 流程不写入提示词
 func (t *WorkerProtectedTransport) DoProtected(ctx context.Context, request GenerateRequest, rpc RPCRequest) (*RPCResponse, error) {
 	contents, err := linkedContents(request.Contents)
 	if err != nil {
 		return nil, err
 	}
-	var prompt string
+	var prompt, digest string
 	switch rpc.Method {
 	case buildProxyStreamedMethod, buildProxyUnaryMethod:
 		prompt, err = buildBindingPrompt(rpc.Body)
 	default:
-		prompt, err = bindingPrompt(GenerateRequest{Contents: contents})
+		digest, err = bindingDigest(contents)
 	}
 	if err != nil {
 		return nil, err
@@ -209,12 +217,11 @@ func (t *WorkerProtectedTransport) DoProtected(ctx context.Context, request Gene
 	if rpc.Method == "GenerateContent" {
 		ctx = context.WithValue(ctx, pageModelKey{}, modelID)
 	}
-	return t.doPrepared(ctx, prompt, page, request.continuationProof, AccountSelection{
+	return t.doPreparedDigest(ctx, prompt, digest, page, request.continuationProof, AccountSelection{
 		ModelID: modelID, Method: "generateContent", AccountID: strings.TrimSpace(request.AccountID),
 	}, rpc)
 }
 
-// doPrepared 为请求取得 proof 后经账户的 WAA 运行时发送，proof 写在 rpc.ProofAt 处，并写回运行时导出的 Cookie；proof 非空时写入该 proof；准备结果没有 proof 时由页面应用在界面运行中取 proof 并构造请求头，不签 Authorization，等待响应头的阶段由运行时在页面发出后报告
 func (t *WorkerProtectedTransport) doPrepared(
 	ctx context.Context,
 	prompt string,
@@ -223,6 +230,24 @@ func (t *WorkerProtectedTransport) doPrepared(
 	selection AccountSelection,
 	rpc RPCRequest,
 ) (*RPCResponse, error) {
+	return t.doPreparedDigest(ctx, prompt, "", page, proof, selection, rpc)
+}
+
+// doPreparedDigest 取得或沿用 proof，经账户 WAA 运行时发送请求并在后台写回浏览器 Cookie
+// - proof 非空时直接写入 rpc.ProofAt；否则由页面应用在界面运行中生成 proof 并构造头（不签 Authorization）
+// - 准备结果不含 proof 时，由运行时在页面发出请求后报告 RequestPhaseSendingUpstream
+func (t *WorkerProtectedTransport) doPreparedDigest(
+	ctx context.Context,
+	prompt string,
+	digest string,
+	page string,
+	proof string,
+	selection AccountSelection,
+	rpc RPCRequest,
+) (*RPCResponse, error) {
+	if rpc.Meta == nil && rpc.Method == "GenerateContent" && len(rpc.Body) > 0 {
+		rpc.Meta = parseGenerateBodyMeta(rpc.Body)
+	}
 	var (
 		lease    *AccountLease
 		worker   ProtectedPreparer
@@ -238,7 +263,7 @@ func (t *WorkerProtectedTransport) doPrepared(
 			prepared    PreparedProtectedRequest
 			err         error
 		)
-		lease, worker, preparedRPC, prepared, err = t.prepareProtectedRequest(attemptCtx, prompt, page, proof, selection, rpc)
+		lease, worker, preparedRPC, prepared, err = t.prepareProtectedRequest(attemptCtx, prompt, digest, page, proof, selection, rpc)
 		if err != nil {
 			return nil, err
 		}
@@ -284,7 +309,7 @@ func (t *WorkerProtectedTransport) doPrepared(
 			attemptCtx = httptrace.WithClientTrace(attemptCtx, &httptrace.ClientTrace{WroteHeaders: markSent})
 		}
 		response, err = worker.SendProtected(attemptCtx, ProtectedRequest{
-			URL: preparedRPC.URL, Headers: headers, Body: preparedRPC.Body, ProofAt: preparedRPC.ProofAt, Prompt: prompt, PagePrompt: prepared.PagePrompt, Proof: prepared.Proof,
+			URL: preparedRPC.URL, Headers: headers, Body: preparedRPC.Body, BodyParts: preparedRPC.BodyParts, ProofAt: preparedRPC.ProofAt, ProofPart: preparedRPC.ProofPart, Prompt: prompt, Digest: digest, PagePrompt: prepared.PagePrompt, Proof: prepared.Proof, Meta: preparedRPC.Meta,
 		})
 		if err != nil && !retried && prepared.Proof == "" && errors.Is(err, camoufoxnative.ErrFunctionTabUnavailable) {
 			callMu.Lock()
@@ -358,6 +383,7 @@ func (body *cookieSavingBody) Close() error {
 func (t *WorkerProtectedTransport) prepareProtectedRequest(
 	ctx context.Context,
 	prompt string,
+	digest string,
 	page string,
 	proof string,
 	selection AccountSelection,
@@ -376,13 +402,13 @@ func (t *WorkerProtectedTransport) prepareProtectedRequest(
 	}
 	reportRequestPhase(ctx, RequestPhasePreparingWAA)
 	prepared, err := worker.Prepare(ctx, ProtectedRequest{
-		URL: rpc.URL, Headers: rpc.Header.Clone(), Body: rpc.Body, ProofAt: rpc.ProofAt,
-		Prompt: prompt, PagePrompt: page, Proof: proof,
+		URL: rpc.URL, Headers: rpc.Header.Clone(), Body: rpc.Body, BodyParts: rpc.BodyParts, ProofAt: rpc.ProofAt, ProofPart: rpc.ProofPart,
+		Prompt: prompt, Digest: digest, PagePrompt: page, Proof: proof, Meta: rpc.Meta,
 	})
 	if err != nil {
 		return nil, nil, RPCRequest{}, PreparedProtectedRequest{}, fmt.Errorf("准备 fresh WAA proof: %w", err)
 	}
-	if prepared.Headers == nil || len(prepared.Body) == 0 {
+	if prepared.Headers == nil || (len(prepared.Body) == 0 && len(prepared.BodyParts) == 0) {
 		return nil, nil, RPCRequest{}, PreparedProtectedRequest{}, fmt.Errorf("WAA preparer 返回空请求")
 	}
 	requestHeaders := rpc.Header
@@ -401,48 +427,6 @@ func (t *WorkerProtectedTransport) prepareProtectedRequest(
 // DoProtectedTitle 写入 GenerateTitle fresh proof 后经 Worker 页面发送请求，binding 为提示词与回答以空格连接，页面输入框为空
 func (t *WorkerProtectedTransport) DoProtectedTitle(ctx context.Context, request TitleRequest, rpc RPCRequest) (*RPCResponse, error) {
 	return t.doPrepared(ctx, request.Prompt+" "+request.Answer, "", "", AccountSelection{ModelID: request.Model}, rpc)
-}
-
-func bindingPrompt(request GenerateRequest) (string, error) {
-	if len(request.Contents) == 0 {
-		return "", fmt.Errorf("GenerateContent contents 不能为空")
-	}
-	size, parts := 0, 0
-	for _, content := range request.Contents {
-		for _, part := range content.Parts {
-			parts++
-			switch {
-			case part.Text != "":
-				size += len(part.Text)
-			case part.InlineData != nil:
-				size += base64.StdEncoding.EncodedLen(len(part.InlineData.Data))
-			case part.File != nil:
-				size += len(part.File.ID)
-			}
-		}
-	}
-	var binding strings.Builder
-	binding.Grow(size + parts)
-	written := 0
-	for _, content := range request.Contents {
-		for _, part := range content.Parts {
-			if written > 0 {
-				binding.WriteByte(' ')
-			}
-			written++
-			switch {
-			case part.Text != "":
-				binding.WriteString(part.Text)
-			case part.InlineData != nil:
-				encoder := base64.NewEncoder(base64.StdEncoding, &binding)
-				_, _ = encoder.Write(part.InlineData.Data)
-				_ = encoder.Close()
-			case part.File != nil:
-				binding.WriteString(part.File.ID)
-			}
-		}
-	}
-	return binding.String(), nil
 }
 
 // contentsText 返回各 Part 的文本以空格连接，作为写入页面输入框的提示词
@@ -535,7 +519,9 @@ type AccountRefresh struct {
 	Skipped        bool
 }
 
-// RefreshAccountState 重新载入账户页面读取权益与模型目录，登录失效时标记账户需要登录，因上游要求验证而受限的账户在常驻 Worker 的页面上读取目录后再发一次生成请求核对验证状态；wait 为 true 时等待该账户的一个普通槽位且不受调度状态限制，否则只用就绪账户的空闲槽位
+// RefreshAccountState 重新载入账户页面读取权益与模型目录，登录失效时标记需要登录
+// - 因上游要求验证而受限的账户在常驻 Worker 页面读目录后，追加一次最小生成请求核对状态
+// - wait 为 true 时等待该账户的一个普通槽位且忽略调度状态，否则仅使用就绪账户的空闲槽位
 func (s *PooledService) RefreshAccountState(ctx context.Context, accountID string, wait bool) (AccountRefresh, error) {
 	accountID = strings.TrimSpace(accountID)
 	enter := s.refreshSteps(ctx, accountID, wait)
@@ -562,7 +548,9 @@ func (s *PooledService) RefreshAccountState(ctx context.Context, accountID strin
 	models, err := s.modelsForLease(ContextWithAccountLease(catalogCtx, lease), lease, true)
 	if err == nil && s.pool.verificationRestricted(accountID) {
 		enter(AccountStepVerifying)
-		err = s.checkAccountVerification(ctx, lease)
+		verifyCtx, cancel := context.WithTimeout(ctx, accountVerificationTimeout)
+		err = verificationTimeout(ctx, verifyCtx, AccountStepVerifying, s.checkAccountVerification(verifyCtx, lease))
+		cancel()
 	}
 	if err != nil {
 		return refresh, errors.Join(err, lease.Release())
@@ -575,7 +563,6 @@ func (s *PooledService) RefreshAccountState(ctx context.Context, accountID strin
 	return refresh, lease.Release()
 }
 
-// refreshStepsContextKey 是 context 中账户刷新与目录同步步骤回调的键
 type refreshStepsContextKey struct{}
 
 // ContextWithRefreshSteps 让账户刷新与目录同步在进入每一步时调用 report，index 从 1 开始，total 为这次操作的步数
@@ -608,21 +595,53 @@ func (s *PooledService) refreshSteps(ctx context.Context, accountID string, wait
 	return enter
 }
 
+// accountVerificationTimeout 是一次验证核对从等待槽位、读取目录到生成请求结束的最长用时
+var accountVerificationTimeout = 3 * time.Minute
+
+// AccountVerificationTimeoutError 表示验证核对停在 Step 这一步，到 Limit 仍没有结果
+type AccountVerificationTimeoutError struct {
+	Step  AccountStep
+	Limit time.Duration
+}
+
+func (e *AccountVerificationTimeoutError) Error() string {
+	switch e.Step {
+	case AccountStepWaiting:
+		return fmt.Sprintf("核对验证状态 %d 分钟没有结果：一直在等这个账户的在途请求结束", int(e.Limit.Minutes()))
+	case AccountStepCatalog:
+		return fmt.Sprintf("核对验证状态 %d 分钟没有结果：账户页面一直没有载入完成", int(e.Limit.Minutes()))
+	}
+	return fmt.Sprintf("核对验证状态 %d 分钟没有结果：核对用的生成请求一直没有返回", int(e.Limit.Minutes()))
+}
+
+// verificationTimeout 在 bounded 到期而 parent 仍有效时把 err 换成停在 step 的 AccountVerificationTimeoutError
+func verificationTimeout(parent context.Context, bounded context.Context, step AccountStep, err error) error {
+	if err != nil && parent.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+		return &AccountVerificationTimeoutError{Step: step, Limit: accountVerificationTimeout}
+	}
+	return err
+}
+
 // VerifyAccount 占用指定账户的一个普通槽位同步目录并发一次最小生成请求核对验证状态，正常时解除受限、上游要求验证时标为需要验证
+// 整个核对以 accountVerificationTimeout 为限，到期时返回停在哪一步的 AccountVerificationTimeoutError
 func (s *PooledService) VerifyAccount(ctx context.Context, accountID string) error {
 	accountID = strings.TrimSpace(accountID)
 	enter := s.verifySteps(ctx, accountID)
-	lease, err := s.pool.AcquireFor(ctx, AccountSelection{AccountID: accountID, anyState: true})
+	verifyCtx, cancel := context.WithTimeout(ctx, accountVerificationTimeout)
+	defer cancel()
+	lease, err := s.pool.AcquireFor(verifyCtx, AccountSelection{AccountID: accountID, anyState: true})
 	if err != nil {
-		return err
+		return verificationTimeout(ctx, verifyCtx, AccountStepWaiting, err)
 	}
 	enter(AccountStepCatalog)
-	_, err = s.modelsForLease(ContextWithAccountLease(ContextWithResidentCatalog(ctx), lease), lease, true)
+	step := AccountStepCatalog
+	_, err = s.modelsForLease(ContextWithAccountLease(ContextWithResidentCatalog(verifyCtx), lease), lease, true)
 	if err == nil {
 		enter(AccountStepVerifying)
-		err = s.checkAccountVerification(ctx, lease)
+		step = AccountStepVerifying
+		err = s.checkAccountVerification(verifyCtx, lease)
 	}
-	return errors.Join(err, lease.Release())
+	return errors.Join(verificationTimeout(ctx, verifyCtx, step, err), lease.Release())
 }
 
 // verifySteps 返回验证核对流程的步骤报告函数，总步数包含目录读取、生成核对以及等待在途请求
@@ -646,10 +665,12 @@ func (s *PooledService) verifySteps(ctx context.Context, accountID string) func(
 	return enter
 }
 
-// checkAccountVerification 以账户的页面初始化模型在租约内发一次最小生成请求，第一次被上游 403、协议错误码 7 拒绝时与普通请求一样在同一账户重试一次：生成成功时解除受限，上游仍拒绝账户时按其原因保持服务受限，其他失败保持受限并返回该失败
+// checkAccountVerification 在租约内以目录选出的大额度低价对话模型发起最小生成请求核对验证状态
+// - 首次遇上游 403/code 7 拒绝时同账户重试一次；成功则解除受限
+// - 上游仍拒绝账户时按对应原因保持受限，其余失败保持受限并返回原错误
 func (s *PooledService) checkAccountVerification(ctx context.Context, lease *AccountLease) error {
 	accountID := lease.Account().ID
-	model, err := s.pool.BootstrapModel(accountID)
+	model, err := s.pool.VerificationModel(accountID)
 	if err != nil {
 		return err
 	}
@@ -692,12 +713,23 @@ func (s *PooledService) CachedModels() []Model {
 	s.pool.mu.Lock()
 	defer s.pool.mu.Unlock()
 	lists := make([][]Model, 0, len(s.pool.accounts)+1)
+	var common []Model
+	sameShared := true
 	for _, account := range s.pool.accounts {
-		if account != nil && account.Config.Enabled {
+		if account != nil && account.Config.Enabled && len(account.Models) > 0 {
 			lists = append(lists, account.Models)
+			if common == nil {
+				common = account.Models
+			} else if len(account.Models) != len(common) || &account.Models[0] != &common[0] {
+				sameShared = false
+			}
 		}
 	}
-	return mergeModels(append(lists, s.pool.buildOnlyModelsLocked())...)
+	buildOnly := s.pool.buildOnlyModelsLocked()
+	if len(buildOnly) == 0 && len(common) > 0 && sameShared && isSharedModelSlice(common) {
+		return common
+	}
+	return mergeModels(append(lists, buildOnly)...)
 }
 
 type accountModelsResult struct {
@@ -878,6 +910,7 @@ func (s *PooledService) modelsForLease(ctx context.Context, lease *AccountLease,
 	if err := s.pool.SetCatalog(account.ID, tier, models); err != nil {
 		return nil, err
 	}
+	s.pool.SetDefaultModel(account.ID, s.client.modelCatalogDefaultModel(account.ID))
 	if buildEnabled && buildErr == nil {
 		if err := s.pool.SetBuildCatalog(account.ID, buildModels); err != nil {
 			return models, err
@@ -885,6 +918,8 @@ func (s *PooledService) modelsForLease(ctx context.Context, lease *AccountLease,
 	}
 	if err := s.pool.SaveCatalogCache(account.ID, s.client.modelCatalogSource(account.ID)); err != nil {
 		slog.Warn("账户模型目录缓存保存失败", "account", account.ID, "error", err)
+	} else {
+		s.client.clearModelCatalogSource(account.ID)
 	}
 	if buildEnabled && buildErr != nil {
 		err := fmt.Errorf("读取 Build 模型目录: %w", buildErr)
@@ -896,7 +931,8 @@ func (s *PooledService) modelsForLease(ctx context.Context, lease *AccountLease,
 	return models, nil
 }
 
-// catalogFailure 认证失败时确认账户会话并把已失效的账户标为需要登录，Google 拒绝该账户时标为服务受限，其余失败记为该账户最近一次目录读取错误，随请求取消而中止的读取不记
+// catalogFailure 按失败类型更新账户状态：认证失败确认会话，Google 拒绝标为服务受限
+// 其余非 context.Canceled 错误记为账户最近一次目录读取失败
 func (s *PooledService) catalogFailure(ctx context.Context, lease *AccountLease, err error) error {
 	if DefinitiveAuthenticationFailure(err) {
 		return errors.Join(err, lease.ConfirmAuthenticationFailure(ctx, err))
@@ -910,7 +946,8 @@ func (s *PooledService) catalogFailure(ctx context.Context, lease *AccountLease,
 	return err
 }
 
-// CountTokens 使用支持目标模型的独占账户按客户端给出的对话计数，只有系统指令时以 user 轮计数后还原为系统指令明细
+// CountTokens 占用支持目标模型的账户并发槽位按客户端对话计数
+// 仅含系统指令时改以 user 轮计数，再扣除角色 token 还原为系统指令明细
 func (s *PooledService) CountTokens(ctx context.Context, request TokenCountRequest) (TokenCount, error) {
 	modelID := strings.TrimPrefix(strings.TrimSpace(request.Model), "models/")
 	if modelID == "" {
@@ -956,7 +993,10 @@ func countTurns(request TokenCountRequest, modelID string, opts RequestOptions) 
 	return request
 }
 
-// withAccountAttempts 按 selection 取号后以租约上下文与账户 ID 调用 call：成功时清除账户在 scope 上的冷却，上游要求验证或拒绝账户时标为服务受限，其余可换号的失败写入 scope 上的冷却后换到其他账户，尝试次数不超过请求开始时的可调度账户数，指定账户或沿用上下文租约时只试一次；全部候选账户冷却且不再排队时返回 AllCoolingError
+// withAccountAttempts 按 selection 取得账户租约并调用 call，遇可换号失败时切换其他账户重试
+// - 成功清除 scope 冷却；认证失败确认会话；账户拒绝标为受限；其余可换号失败写冷却后换号
+// - 尝试上限为初始可调度账户数，指定账户或沿用上下文租约时仅试一次
+// - 全部候选冷却且超出排队上限时返回 AllCoolingError
 func withAccountAttempts[T any](ctx context.Context, s *PooledService, selection AccountSelection, scope string, call func(context.Context, string) (T, error)) (T, error) {
 	_, leased := AccountLeaseFromContext(ctx)
 	limit := accountAttemptLimit(s.pool, leased || selection.AccountID != "")
@@ -1047,7 +1087,7 @@ func (s *PooledService) generateTurnsWith(request GenerateRequest, opts RequestO
 	return system, contents
 }
 
-// Generate 使用支持目标模型的独占账户生成事件流
+// Generate 占用支持目标模型的账户并发槽位生成事件流，事件流结束或取消时释放租约
 func (s *PooledService) Generate(ctx context.Context, request GenerateRequest) (<-chan Event, error) {
 	modelID := strings.TrimPrefix(strings.TrimSpace(request.Model), "models/")
 	if modelID == "" {
@@ -1059,6 +1099,7 @@ func (s *PooledService) Generate(ctx context.Context, request GenerateRequest) (
 		return nil, fmt.Errorf("%w: 请求没有系统提示或对话内容", ErrInvalidArgument)
 	}
 	request.restoreModelTurns = !opts.StripThoughtSignatures
+	request.continuationStep = opts.ContinuationStep
 	resourceID, err := s.pool.ResourceIDForContents(ctx, request.Contents)
 	if err != nil {
 		return nil, err

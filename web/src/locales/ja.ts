@@ -1,6 +1,5 @@
 import type { TranslationKey } from './zh-CN'
 
-// messages 是界面文案与管理接口错误码文案
 export const messages: Record<TranslationKey, string> = {
   'auth.username': 'ユーザー名',
   'auth.password': 'パスワード',
@@ -222,6 +221,9 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.selectAll': 'すべて選択',
   'accounts.deselectAll': '選択をすべて解除',
   'accounts.reason': '原因',
+  'accounts.verifyCheckFailed': '確認できませんでした',
+  'accounts.verifyCheckNext':
+    '確認を終えてウィンドウを閉じると、もう一度確認します。タスクをキャンセルし、AI Studio のサイトで確認を済ませてから、アカウント ページでこのアカウントを更新することもできます',
   'accounts.refresh': '今すぐ更新',
   'accounts.refreshAll': 'すべて更新',
   'accounts.refreshed': '{name} を更新しました：プラン {tier}、モデル {models} 件',
@@ -234,6 +236,21 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.selectedCount': '{count} 件選択中',
   'accounts.totalCount': '{count} 件のアカウント',
   'accounts.totalCountOne': '1 件のアカウント',
+  'accounts.sort': '並び替え',
+  'accounts.sortName': '名前',
+  'accounts.sortAdded': '追加日時',
+  'accounts.sortState': '状態',
+  'accounts.sortTier': 'プラン',
+  'accounts.sortClickAgain': 'もう一度クリック：{direction}',
+  'accounts.sortNameAsc': 'A → Z',
+  'accounts.sortNameDesc': 'Z → A',
+  'accounts.sortAddedAsc': '古い順',
+  'accounts.sortAddedDesc': '新しい順',
+  'accounts.sortStateAsc': '対応が必要を優先',
+  'accounts.sortStateDesc': '準備完了を優先',
+  'accounts.sortTierAsc': 'Ultra を優先',
+  'accounts.sortTierDesc': 'Free を優先',
+  'accounts.addedDate': '{date} 追加',
   'accounts.bulk': '一括操作',
   'accounts.bulkEnabled': '{count} 件のアカウントを有効にしました（失敗 {failed} 件）',
   'accounts.bulkDisabled': '{count} 件のアカウントを無効にしました（失敗 {failed} 件）',
@@ -326,6 +343,12 @@ export const messages: Record<TranslationKey, string> = {
   'logs.reply': '応答',
   'logs.outputTotal': '出力の合計',
   'logs.averageSpeed': '平均速度',
+  'logs.speedWarn.buffered':
+    '上流が大部分を先に生成してから一括返却したため、リクエスト全体の所要時間で計算されており実際の出力速度より低く出ます',
+  'logs.speedWarn.stalled':
+    '最初のトークン後の出力途中で長い停止が発生し、停止時間を含むため実際の出力速度より低く出ます',
+  'logs.speedNote.whole_request':
+    '上流へのリクエスト送信から最後のチャンク到着までの時間で計算されており、最初のトークン前の処理時間を含むため実際の出力速度より低く出ます',
   'logs.firstToken': '最初のトークン',
   'logs.firstTokenShort': '最初のトークン',
   'logs.details': '詳細',
@@ -577,12 +600,25 @@ export const messages: Record<TranslationKey, string> = {
   'settings.waaBackendSpiderMonkey': 'SpiderMonkey',
   'settings.waaBackendHelp':
     'WAA は AI Studio が生成のたびに実行する検証プログラムです。SpiderMonkey はサービス プロセス内で実行するため Camoufox 不要で、メモリはアカウントあたり約 150 MB です。Camoufox はアカウントごとにバックグラウンドで AI Studio のページを開いて実行し、アカウントあたり約 0.5 GB を使い、初回使用時にダウンロードされます。アカウントのログインにはどちらもブラウザが必要',
+  'settings.section.advanced': '詳細設定',
+  'settings.camoufoxOnlyHint':
+    '「実行とチャネル」で WAA バックエンドを Camoufox にすると利用できます',
+  'settings.camoufoxHeaded': 'ウィンドウ表示モード',
+  'settings.camoufoxHeadedHelp':
+    'オンにすると、使用中のアカウントごとにヘッドありのブラウザ ウィンドウを開き、AI Studio のページと会話の進み具合をリアルタイムで確認して問題を調べられます。ウィンドウを閉じると、そのアカウントで処理中のリクエストは中断されます。オンの間はプロンプトの貼り付けにシステム クリップボードを使うため、コピーした内容が上書きされる場合があります。ウィンドウを最小化するとブラウザがページの動作を抑えるため、リクエストが数秒遅くなります。オフではバックグラウンドでヘッドレス実行します',
+  'settings.camoufoxHeadedNoDisplay':
+    'この端末には画面表示の環境がありません（デスクトップのない Linux や Docker など）。オンにしてもヘッドレスで実行されます',
+  'settings.camoufoxBrowserMode': 'ブラウザの起動方式',
+  'settings.camoufoxBrowserModeHelp':
+    '「アカウントごとに起動」（既定）はアカウントごとに別々のブラウザを開きます。「1つのブラウザを共用」は複数のアカウントを同じブラウザ内で互いに分離して実行し（ウィンドウ表示モードがオンのときは各アカウントに独立したウィンドウが開きます）、3 アカウント以上では起動が速く、メモリ使用量も抑えられます。アカウントが 1〜2 個なら「アカウントごとに起動」のほうが軽く動作します',
+  'settings.camoufoxBrowserModeIsolated': 'アカウントごとに起動',
+  'settings.camoufoxBrowserModeShared': '1つのブラウザを共用',
   'settings.helpFor': '{label}の説明',
   'settings.section.runtime': '実行とチャネル',
   'settings.section.models': 'モデルとプロトコル',
   'settings.workerCapacity': 'Worker 容量',
   'settings.workerCapacityHelp':
-    'スライダーの両端は常駐 Worker 数とピーク時の上限です。常駐数は起動時に準備するアカウント数、上限は同時に動かせる Worker の最大数です。Camoufox 同時起動数は同時にコールドスタートする Worker 数、アカウントごとの同時リクエスト数は 1 アカウントが同時に実行するリクエスト数です',
+    'スライダーの両端は常駐 Worker 数とピーク時の上限です。常駐数は起動時に準備して常駐させるアカウント数（0 にすると事前起動せず、リクエスト受信時に起動してアイドルタイムアウト後に終了）、上限は同時に動かせる Worker の最大数です。Camoufox 同時起動数は同時にコールドスタートする Worker 数、アカウントごとの同時リクエスト数は 1 アカウントが同時に実行するリクエスト数です',
   'settings.capacitySummary': '{accounts} 個のアカウントで最大 {requests} 件を同時に処理',
   'settings.capacitySummaryOne': '1 個のアカウントで最大 {requests} 件を同時に処理',
   'settings.accountOrderDrag': '{account} をドラッグして並べ替え',
@@ -600,6 +636,15 @@ export const messages: Record<TranslationKey, string> = {
   'settings.maxQuotaSwitchesOff': '無制限',
   'settings.maxQuotaSwitchesCount': '切り替え回数',
   'settings.maxQuotaSwitchesUnit': '回',
+  'settings.fileSharing': '共有リンク',
+  'settings.fileSharingHelp':
+    'オンにすると、アップロードしたファイルと生成した動画を「リンクを知っている全員が閲覧可」にし、結果に Google ドライブのリンクを付けます。ログインしなくてもそのままプレビュー・再生できます。リクエストごとに share=true または share=false で指定できます。オフのときは共有せず、share=true のリクエストはエラーになります',
+  'settings.fileSharingUploads': 'アップロードしたファイル',
+  'settings.fileSharingVideos': '生成した動画',
+  'settings.maxHighDemandSwitches': '高負荷時の切り替え上限',
+  'settings.maxHighDemandSwitchesHelp':
+    'Google が 503（モデルの負荷が高い状態）を返したとき、1 つのリクエストがアカウントを切り替える最大回数。アカウント切り替え上限と同じにすると両方の失敗で回数を共有します。0 にすると切り替えずに 503 をクライアントに返します',
+  'settings.maxHighDemandSwitchesShared': 'アカウント切り替え上限と同じ',
   'settings.accountSwitchInterval': 'アカウント切り替えの最短間隔',
   'settings.accountSwitchIntervalHelp':
     'リクエストがアカウントを切り替えるとき、次のアカウントは少なくともこの時間待ってから Google にリクエストを送り、数秒ですべてのアカウントを使い切るのを防ぎます',
@@ -2265,7 +2310,7 @@ export const messages: Record<TranslationKey, string> = {
   'settings.accountSearch': 'アカウントを検索',
   'settings.accountNone': '一致するアカウントはありません',
   'settings.keyAccountsClear': 'すべてのアカウントを使う',
-  'settings.hedgeModelsNone': 'モデル未選択',
+  'settings.hedgeModelsNone': '自動続行に対応するモデル',
   'settings.hedgeModelsSome': '指定したモデル',
   'settings.modelSearch': 'モデルを検索',
   'settings.modelNone': '一致するモデルはありません',
@@ -2322,6 +2367,11 @@ export const messages: Record<TranslationKey, string> = {
     '結果を待つ間 10 秒ごとに改行を送り、リバースプロキシが接続を切らないようにする',
   'settings.fakeStreamHelp':
     'ストリーミング リクエストは完全な結果を取得してからストリームで返す。待機中はハートビートを送り、生成に失敗したら別のアカウントで再試行',
+  'settings.outputContinuationStep': '長い出力の 1 ラウンドあたりの上限',
+  'settings.outputContinuationStepHelp':
+    '1 ラウンドで出力できる最大 token 数です。超えると次のラウンドで自動的に続きを生成します。AI Studio は 32768 です',
+  'settings.outputContinuationStepOfficial': '32768（AI Studio と同じ）',
+  'settings.outputContinuationStepPresets': 'プリセットから選ぶ',
   'settings.youtubeLinksHelp': 'ユーザー メッセージ本文の YouTube リンクを動画としてモデルに送信',
   'settings.initTimeoutHelp': 'アカウントごとの WAA 初期化の最大時間。',
   'settings.requestTimeoutHelp':
@@ -2441,6 +2491,13 @@ export const messages: Record<TranslationKey, string> = {
   'usage.successRateHelp':
     '成功 ÷（リクエスト − クライアントによるキャンセル）。ツール呼び出し、出力上限への到達、上流での停止は成功として数えます',
   'usage.tokens': 'トークン',
+  'usage.upstreamCalls': '上流への呼び出し',
+  'usage.upstreamCallsHelp':
+    'AI Studio に送った生成の呼び出し回数。失敗後に別アカウントで再試行した分と予備リクエストもそれぞれ数え、各呼び出しで使ったアカウントに計上します',
+  'usage.upstreamRate': '上流の成功率',
+  'usage.upstreamRateHelp': '上流への呼び出しのうち成功した割合（キャンセルされた呼び出しを除く）',
+  'usage.searches': '検索',
+  'usage.searchesHelp': 'Google 検索を実行したリクエスト数（回答に検索ソースがあるもの）',
   'usage.throughput': '現在のスループット',
   'usage.throughputHelp': '直近 {minutes} 分間に 1 分あたり平均で完了したリクエスト数とトークン数',
   'usage.recentMinutes': '直近 {minutes} 分',

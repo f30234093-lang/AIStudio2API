@@ -1,6 +1,5 @@
 import type { TranslationKey } from './zh-CN'
 
-// messages 是界面文案与管理接口错误码文案
 export const messages: Record<TranslationKey, string> = {
   'auth.username': '사용자 이름',
   'auth.password': '비밀번호',
@@ -219,6 +218,9 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.selectAll': '모두 선택',
   'accounts.deselectAll': '모두 선택 해제',
   'accounts.reason': '원인',
+  'accounts.verifyCheckFailed': '확인 실패',
+  'accounts.verifyCheckNext':
+    '인증을 마친 뒤 창을 닫으면 다시 확인합니다. 작업을 취소하고 AI Studio 웹사이트에서 인증한 뒤 계정 페이지에서 이 계정을 새로고침할 수도 있습니다',
   'accounts.refresh': '지금 새로고침',
   'accounts.refreshAll': '모두 새로고침',
   'accounts.refreshed': '{name} 새로고침 완료: 요금제 {tier}, 모델 {models}개',
@@ -231,6 +233,21 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.selectedCount': '{count}개 선택됨',
   'accounts.totalCount': '계정 {count}개',
   'accounts.totalCountOne': '계정 1개',
+  'accounts.sort': '정렬',
+  'accounts.sortName': '이름',
+  'accounts.sortAdded': '추가일',
+  'accounts.sortState': '상태',
+  'accounts.sortTier': '등급',
+  'accounts.sortClickAgain': '다시 클릭: {direction}',
+  'accounts.sortNameAsc': 'A → Z',
+  'accounts.sortNameDesc': 'Z → A',
+  'accounts.sortAddedAsc': '오래된 순',
+  'accounts.sortAddedDesc': '최신 순',
+  'accounts.sortStateAsc': '조치 필요 우선',
+  'accounts.sortStateDesc': '준비됨 우선',
+  'accounts.sortTierAsc': 'Ultra 우선',
+  'accounts.sortTierDesc': 'Free 우선',
+  'accounts.addedDate': '{date} 추가',
   'accounts.bulk': '일괄 작업',
   'accounts.bulkEnabled': '계정 {count}개를 사용 설정했습니다. {failed}개 실패',
   'accounts.bulkDisabled': '계정 {count}개를 사용 중지했습니다. {failed}개 실패',
@@ -322,6 +339,12 @@ export const messages: Record<TranslationKey, string> = {
   'logs.reply': '응답',
   'logs.outputTotal': '출력 합계',
   'logs.averageSpeed': '평균 속도',
+  'logs.speedWarn.buffered':
+    '업스트림이 대부분의 출력을 먼저 생성한 뒤 한꺼번에 반환해 전체 요청 시간 기준으로 계산되었으며 실제 출력 속도보다 낮게 표시됩니다',
+  'logs.speedWarn.stalled':
+    '첫 토큰 이후 출력 도중 긴 멈춤이 발생해 멈춤 시간이 포함되었으며 실제 출력 속도보다 낮게 표시됩니다',
+  'logs.speedNote.whole_request':
+    '업스트림 요청 전송부터 마지막 청크 도착까지의 전체 시간으로 계산되어 첫 토큰 이전 처리 시간이 포함되므로 실제 출력 속도보다 낮게 표시됩니다',
   'logs.firstToken': '첫 토큰',
   'logs.firstTokenShort': '첫 토큰',
   'logs.details': '세부정보',
@@ -573,12 +596,25 @@ export const messages: Record<TranslationKey, string> = {
   'settings.waaBackendSpiderMonkey': 'SpiderMonkey',
   'settings.waaBackendHelp':
     'WAA는 AI Studio가 생성할 때마다 실행하는 검증 프로그램입니다. SpiderMonkey는 서비스 프로세스 안에서 실행해 Camoufox가 필요 없고 계정당 메모리를 약 150MB 사용합니다. Camoufox는 계정마다 백그라운드에서 AI Studio 페이지를 열어 실행하며 계정당 약 0.5GB를 사용하고 처음 사용할 때 다운로드됩니다. 계정 로그인에는 어느 쪽이든 브라우저가 필요',
+  'settings.section.advanced': '고급',
+  'settings.camoufoxOnlyHint':
+    '“실행 및 채널”에서 WAA 백엔드를 Camoufox로 선택하면 사용할 수 있습니다',
+  'settings.camoufoxHeaded': '브라우저 창 표시',
+  'settings.camoufoxHeadedHelp':
+    '켜면 사용 중인 계정마다 브라우저 창을 하나씩 열어 AI Studio 페이지와 대화 진행 상황을 실시간으로 보며 문제를 찾을 수 있습니다. 창을 닫으면 해당 계정이 처리 중인 요청이 중단됩니다. 켜져 있는 동안 프롬프트를 붙여넣기 위해 시스템 클립보드를 사용하므로 복사한 내용이 덮어써질 수 있으며, 창을 최소화하면 브라우저가 페이지 속도를 낮춰 요청이 몇 초 느려집니다. 끄면 백그라운드에서 헤드리스 모드로 실행됩니다',
+  'settings.camoufoxHeadedNoDisplay':
+    '이 기기에는 그래픽 화면이 없어(데스크톱이 없는 Linux 또는 Docker 등) 켜도 헤드리스 모드로 실행됩니다',
+  'settings.camoufoxBrowserMode': '브라우저 인스턴스 방식',
+  'settings.camoufoxBrowserModeHelp':
+    '“계정당 하나”(기본값)는 계정마다 브라우저를 따로 엽니다. “하나의 브라우저 공유”는 여러 계정을 한 브라우저 안에서 서로 격리해 실행하며(브라우저 창 표시가 켜져 있으면 계정마다 별도의 창이 열립니다), 계정이 3개 이상이면 시작이 빠르고 메모리 사용량이 적습니다. 계정이 1~2개라면 “계정당 하나”가 더 가볍습니다',
+  'settings.camoufoxBrowserModeIsolated': '계정당 하나',
+  'settings.camoufoxBrowserModeShared': '하나의 브라우저 공유',
   'settings.helpFor': '{label} 설명',
   'settings.section.runtime': '실행 및 채널',
   'settings.section.models': '모델 및 프로토콜',
   'settings.workerCapacity': 'Worker 용량',
   'settings.workerCapacityHelp':
-    '슬라이더 양 끝은 상주 Worker 수와 최대 한도입니다. 상주 수는 시작 시 미리 준비하는 계정 수, 최대 한도는 동시에 실행할 수 있는 Worker 수입니다. Camoufox 동시 시작 수는 동시에 콜드 스타트하는 Worker 수이고, 계정별 동시 요청 수는 계정 하나가 동시에 처리하는 요청 수입니다',
+    '슬라이더 양 끝은 상주 Worker 수와 최대 한도입니다. 상주 수는 시작 시 미리 준비해 유지하는 계정 수(0으로 설정하면 미리 시작하지 않고 요청 시 필요에 따라 시작한 뒤 유휴 시간 초과 후 종료), 최대 한도는 동시에 실행할 수 있는 Worker 수입니다. Camoufox 동시 시작 수는 동시에 콜드 스타트하는 Worker 수이고, 계정별 동시 요청 수는 계정 하나가 동시에 처리하는 요청 수입니다',
   'settings.capacitySummary': '계정 {accounts}개로 최대 {requests}개 요청 동시 처리',
   'settings.capacitySummaryOne': '계정 1개로 최대 {requests}개 요청 동시 처리',
   'settings.accountOrderDrag': '{account} 드래그하여 순서 변경',
@@ -596,6 +632,15 @@ export const messages: Record<TranslationKey, string> = {
   'settings.maxQuotaSwitchesOff': '무제한',
   'settings.maxQuotaSwitchesCount': '전환 횟수',
   'settings.maxQuotaSwitchesUnit': '회',
+  'settings.fileSharing': '공유 링크',
+  'settings.fileSharingHelp':
+    '켜면 업로드한 파일과 생성한 동영상을 "링크가 있는 모든 사용자가 볼 수 있음"으로 설정하고 결과에 Google Drive 링크를 넣어 로그인하지 않아도 바로 미리 보거나 재생할 수 있습니다. 요청마다 share=true 또는 share=false로 따로 지정할 수 있으며, 끄면 공유하지 않고 share=true 요청은 오류가 납니다',
+  'settings.fileSharingUploads': '업로드한 파일',
+  'settings.fileSharingVideos': '생성한 동영상',
+  'settings.maxHighDemandSwitches': '높은 부하 시 계정 전환 한도',
+  'settings.maxHighDemandSwitchesHelp':
+    'Google이 503(모델 부하가 높음)을 반환했을 때 요청 하나가 계정을 전환하는 최대 횟수입니다. 계정 전환 한도와 같으면 두 종류의 실패가 횟수를 함께 씁니다. 0이면 전환하지 않고 503을 클라이언트에 전달합니다',
+  'settings.maxHighDemandSwitchesShared': '계정 전환 한도와 동일',
   'settings.accountSwitchInterval': '계정 전환 최소 간격',
   'settings.accountSwitchIntervalHelp':
     '요청이 계정을 전환할 때 다음 계정은 최소 이 시간만큼 기다린 뒤 Google에 요청을 보내므로, 몇 초 만에 모든 계정을 소진하지 않습니다',
@@ -2248,7 +2293,7 @@ export const messages: Record<TranslationKey, string> = {
   'settings.accountSearch': '계정 검색',
   'settings.accountNone': '일치하는 계정이 없습니다',
   'settings.keyAccountsClear': '모든 계정 사용',
-  'settings.hedgeModelsNone': '선택한 모델 없음',
+  'settings.hedgeModelsNone': '자동 이어쓰기 지원 모델',
   'settings.hedgeModelsSome': '선택한 모델',
   'settings.modelSearch': '모델 검색',
   'settings.modelNone': '일치하는 모델이 없습니다',
@@ -2305,6 +2350,11 @@ export const messages: Record<TranslationKey, string> = {
     '결과를 기다리는 동안 10초마다 줄바꿈을 보내 리버스 프록시가 연결을 유지하게 함',
   'settings.fakeStreamHelp':
     '스트리밍 요청은 전체 결과를 받은 뒤 스트림으로 출력하며, 대기 중 하트비트를 보내고 생성에 실패하면 다른 계정으로 재시도',
+  'settings.outputContinuationStep': '긴 출력의 라운드당 상한',
+  'settings.outputContinuationStepHelp':
+    '라운드마다 출력할 수 있는 최대 token 수입니다. 넘으면 다음 라운드에서 자동으로 이어서 생성하며, AI Studio는 32768입니다',
+  'settings.outputContinuationStepOfficial': '32768(AI Studio와 동일)',
+  'settings.outputContinuationStepPresets': '미리 설정된 값 선택',
   'settings.youtubeLinksHelp': '사용자 메시지 본문의 YouTube 링크를 동영상으로 모델에 전송',
   'settings.initTimeoutHelp': '계정별 WAA 초기화에 허용하는 최대 시간입니다.',
   'settings.requestTimeoutHelp':
@@ -2422,6 +2472,13 @@ export const messages: Record<TranslationKey, string> = {
   'usage.successRateHelp':
     '성공 ÷ (요청 − 클라이언트 취소). 도구 호출, 출력 한도 도달, 업스트림 중단은 성공으로 계산합니다',
   'usage.tokens': '토큰',
+  'usage.upstreamCalls': '업스트림 호출',
+  'usage.upstreamCallsHelp':
+    'AI Studio로 보낸 생성 호출 수입니다. 실패 후 다른 계정으로 다시 시도한 호출과 예비 요청도 각각 세며, 각 호출에 사용한 계정으로 집계합니다',
+  'usage.upstreamRate': '업스트림 성공률',
+  'usage.upstreamRateHelp': '업스트림 호출 중 성공한 비율(취소된 호출 제외)',
+  'usage.searches': '검색',
+  'usage.searchesHelp': 'Google 검색을 실행한 요청 수(답변에 검색 출처가 있는 요청)',
   'usage.throughput': '현재 처리량',
   'usage.throughputHelp': '최근 {minutes}분 동안 분당 평균으로 완료된 요청 수와 토큰 수',
   'usage.recentMinutes': '최근 {minutes}분',

@@ -8,7 +8,6 @@ export interface LogRow {
   stage?: LogStage
 }
 
-// LogStageState 是分阶段运行日志的进行状态
 export type LogStageState = 'running' | 'completed' | 'failed' | 'cancelled'
 
 // LogStage 是同一来源分阶段运行日志合并后的进度，steps 为 0 表示阶段没有编号的步骤
@@ -19,14 +18,12 @@ interface LogStage {
   state: LogStageState
 }
 
-// StageRow 是带阶段进度的日志行
 type StageRow = LogRow & { stage: LogStage }
 
 // entryKeys 为非请求日志分配不随数组截断变化的行标识
 const entryKeys = new WeakMap<AdminLog, string>()
 let nextEntryKey = 0
 
-// entryKey 返回日志对象的稳定行标识
 function entryKey(entry: AdminLog): string {
   let key = entryKeys.get(entry)
   if (key === undefined) {
@@ -94,12 +91,10 @@ export function prettyBody(text: string): string {
   }
 }
 
-// byteLength 返回文本的 UTF-8 字节数
 export function byteLength(text: string): number {
   return new TextEncoder().encode(text).length
 }
 
-// logField 返回日志中指定字段的取值
 export function logField(entry: AdminLog, key: string): string | undefined {
   return entry.fields?.find((field) => field.key === key)?.value
 }
@@ -212,10 +207,8 @@ export function isBlockField(field: LogField): boolean {
   return blockFieldKeys.has(field.key)
 }
 
-// levelRanks 是日志级别的严重程度
 const levelRanks: Record<AdminLog['level'], number> = { INFO: 1, WARN: 2, ERROR: 3 }
 
-// severerLevel 返回两个日志级别中更严重的一个
 function severerLevel(current: AdminLog['level'], next: AdminLog['level']): AdminLog['level'] {
   return levelRanks[next] > levelRanks[current] ? next : current
 }
@@ -308,4 +301,272 @@ export function groupLogs(logs: AdminLog[], previous: ReadonlyMap<string, LogRow
       ? old
       : row
   })
+}
+
+export interface LogGroupSnapshot {
+  rows: LogRow[]
+  sources: string[]
+}
+
+export interface LogGrouper {
+  update(logs: AdminLog[]): LogGroupSnapshot
+}
+
+// createLogGrouper 返回增量日志分组器：尾部追加与满窗滑窗时只处理变更条目，并同步维护去重有序的来源列表
+export function createLogGrouper(): LogGrouper {
+  let lastLogs: AdminLog[] = []
+  let rows: LogRow[] = []
+  let baseOffset = 0
+  const requests = new Map<string, number>()
+  const stages = new Map<string, number>()
+  const sourceCounts = new Map<string, number>()
+  let sortedSources: string[] = []
+  let sourcesDirty = false
+  let lastSnapshot: LogGroupSnapshot = { rows: [], sources: [] }
+
+  const addSource = (source: string) => {
+    if (!source) return
+    const next = (sourceCounts.get(source) ?? 0) + 1
+    sourceCounts.set(source, next)
+    if (next === 1) sourcesDirty = true
+  }
+
+  const removeSource = (source: string) => {
+    if (!source) return
+    const next = (sourceCounts.get(source) ?? 0) - 1
+    if (next <= 0) {
+      sourceCounts.delete(source)
+      sourcesDirty = true
+    } else {
+      sourceCounts.set(source, next)
+    }
+  }
+
+  const appendEntry = (entry: AdminLog) => {
+    addSource(entry.source)
+    const id = entry.request?.id
+    if (id) {
+      const slot = requests.get(id)
+      if (slot !== undefined) {
+        const idx = slot - baseOffset
+        const old = rows[idx]!
+        rows[idx] = {
+          key: old.key,
+          entry: { ...entry, request: { ...old.entry.request!, ...entry.request! } },
+          events: [...old.events, entry],
+        }
+        return
+      }
+      const next: LogRow = { key: id, entry, events: [entry] }
+      requests.set(id, baseOffset + rows.length)
+      rows.push(next)
+      return
+    }
+    const stage = entry.stage
+    if (stage !== undefined) {
+      const key = `${entry.source}\n${stage.name}`
+      const openSlot = stages.get(key)
+      if (stage.state !== undefined) {
+        if (openSlot === undefined) {
+          rows.push({
+            key: entryKey(entry),
+            entry,
+            events: [entry],
+            stage: { name: stage.name, step: 0, steps: 0, state: stage.state },
+          })
+          return
+        }
+        const idx = openSlot - baseOffset
+        const open = rows[idx]! as StageRow
+        const events = [...open.events, entry]
+        rows[idx] = {
+          key: open.key,
+          entry: { ...events[0]!, level: severerLevel(open.entry.level, entry.level) },
+          events,
+          stage: { ...open.stage, state: stage.state },
+        }
+        stages.delete(key)
+        return
+      }
+      if (openSlot !== undefined) {
+        const idx = openSlot - baseOffset
+        const open = rows[idx]! as StageRow
+        if (stage.step === undefined || stage.step > open.stage.step) {
+          const events = [...open.events, entry]
+          rows[idx] = {
+            key: open.key,
+            entry: { ...events[0]!, level: severerLevel(open.entry.level, entry.level) },
+            events,
+            stage:
+              stage.step !== undefined
+                ? { ...open.stage, step: stage.step, steps: stage.steps ?? 0 }
+                : open.stage,
+          }
+          return
+        }
+      }
+      const next: StageRow = {
+        key: entryKey(entry),
+        entry,
+        events: [entry],
+        stage: {
+          name: stage.name,
+          step: stage.step ?? 0,
+          steps: stage.steps ?? 0,
+          state: 'running',
+        },
+      }
+      stages.set(key, baseOffset + rows.length)
+      rows.push(next)
+      return
+    }
+    rows.push({ key: entryKey(entry), entry, events: [entry] })
+  }
+
+  const rebuild = (logs: AdminLog[]) => {
+    const previous = new Map<string, LogRow>(rows.map((row) => [row.key, row]))
+    rows = []
+    baseOffset = 0
+    requests.clear()
+    stages.clear()
+    sourceCounts.clear()
+    for (const entry of logs) appendEntry(entry)
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!
+      const old = previous.get(row.key)
+      if (
+        old !== undefined &&
+        old.events.length === row.events.length &&
+        old.events[0] === row.events[0] &&
+        old.events.at(-1) === row.events.at(-1)
+      ) {
+        rows[i] = old
+      }
+    }
+    sourcesDirty = true
+  }
+
+  const tryIncremental = (logs: AdminLog[]): boolean => {
+    if (lastLogs.length === 0 || logs.length === 0) return false
+    // 1. 纯尾部追加
+    if (
+      logs.length >= lastLogs.length &&
+      logs[0] === lastLogs[0] &&
+      logs[lastLogs.length - 1] === lastLogs[lastLogs.length - 1]
+    ) {
+      for (let i = lastLogs.length; i < logs.length; i++) appendEntry(logs[i]!)
+      return true
+    }
+    // 2. 满窗滑窗截断头部 dropped 条并追加尾部新条目；若窗口边界有跨界请求/阶段，仅局部重算头部前缀
+    const first = logs[0]!
+    const scanLimit = Math.min(lastLogs.length, 2048)
+    let dropped = -1
+    for (let i = 1; i < scanLimit; i++) {
+      if (lastLogs[i] === first) {
+        dropped = i
+        break
+      }
+    }
+    if (dropped <= 0) return false
+    const overlap = lastLogs.length - dropped
+    if (overlap <= 0 || overlap > logs.length) return false
+    if (logs[overlap - 1] !== lastLogs[lastLogs.length - 1]) return false
+
+    const prefixCap = Math.min(overlap, 256)
+    const entryIndex = new Map<AdminLog, number>()
+    for (let i = 0; i < dropped; i++) entryIndex.set(lastLogs[i]!, i)
+    for (let i = 0; i < prefixCap; i++) entryIndex.set(logs[i]!, dropped + i)
+
+    let targetEnd = dropped
+    let trim = 0
+    let covered = 0
+    while (trim < rows.length && covered < targetEnd) {
+      const row = rows[trim]!
+      for (const ev of row.events) {
+        const pos = entryIndex.get(ev)
+        if (pos === undefined) return false
+        if (pos + 1 > targetEnd) targetEnd = pos + 1
+      }
+      covered += row.events.length
+      trim++
+    }
+    if (covered !== targetEnd) return false
+
+    const keepPrefixLen = targetEnd - dropped
+    if (keepPrefixLen > 0) {
+      for (let i = 0; i < trim; i++) {
+        if (rows[i]!.stage !== undefined) return false
+      }
+    }
+    const prevRowsByKey = new Map<string, LogRow>()
+    for (let i = 0; i < trim; i++) {
+      const row = rows[i]!
+      prevRowsByKey.set(row.key, row)
+      const slot = baseOffset + i
+      for (const ev of row.events) removeSource(ev.source)
+      const reqId = row.entry.request?.id
+      if (reqId && requests.get(reqId) === slot) requests.delete(reqId)
+      if (row.stage) {
+        const stageKey = `${row.entry.source}\n${row.stage.name}`
+        if (stages.get(stageKey) === slot) stages.delete(stageKey)
+      }
+    }
+
+    const prefixRows: LogRow[] = []
+    if (keepPrefixLen > 0) {
+      const prefixReqs = new Map<string, LogRow>()
+      for (let i = 0; i < keepPrefixLen; i++) {
+        const entry = logs[i]!
+        addSource(entry.source)
+        const id = entry.request?.id
+        const row = id ? prefixReqs.get(id) : undefined
+        if (row) {
+          row.events.push(entry)
+          row.entry = { ...entry, request: { ...row.entry.request!, ...entry.request! } }
+        } else {
+          const next: LogRow = { key: id || entryKey(entry), entry, events: [entry] }
+          prefixRows.push(next)
+          if (id) prefixReqs.set(id, next)
+        }
+      }
+      for (let i = 0; i < prefixRows.length; i++) {
+        const row = prefixRows[i]!
+        const old = prevRowsByKey.get(row.key)
+        if (
+          old !== undefined &&
+          old.events.length === row.events.length &&
+          old.events[0] === row.events[0] &&
+          old.events.at(-1) === row.events.at(-1)
+        ) {
+          prefixRows[i] = old
+        }
+      }
+    }
+
+    const newBaseOffset = baseOffset + trim - prefixRows.length
+    for (let i = 0; i < prefixRows.length; i++) {
+      const reqId = prefixRows[i]!.entry.request?.id
+      if (reqId && !requests.has(reqId)) requests.set(reqId, newBaseOffset + i)
+    }
+
+    const tail = rows.slice(trim)
+    rows = prefixRows.length > 0 ? prefixRows.concat(tail) : tail
+    baseOffset = newBaseOffset
+    for (let i = overlap; i < logs.length; i++) appendEntry(logs[i]!)
+    return true
+  }
+
+  return {
+    update(logs: AdminLog[]): LogGroupSnapshot {
+      if (logs === lastLogs) return lastSnapshot
+      if (!tryIncremental(logs)) rebuild(logs)
+      lastLogs = logs
+      if (sourcesDirty) {
+        sortedSources = Array.from(sourceCounts.keys()).sort()
+        sourcesDirty = false
+      }
+      lastSnapshot = { rows: rows.slice(), sources: sortedSources }
+      return lastSnapshot
+    },
+  }
 }

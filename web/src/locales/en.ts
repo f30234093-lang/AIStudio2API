@@ -1,6 +1,5 @@
 import type { TranslationKey } from './zh-CN'
 
-// messages 是界面文案与管理接口错误码文案
 export const messages: Record<TranslationKey, string> = {
   'auth.username': 'Username',
   'auth.password': 'Password',
@@ -219,6 +218,9 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.selectAll': 'Select all',
   'accounts.deselectAll': 'Deselect all',
   'accounts.reason': 'Reason',
+  'accounts.verifyCheckFailed': 'Check failed',
+  'accounts.verifyCheckNext':
+    'After you finish verifying, close the window and the account is checked again. You can also cancel the task, verify on the AI Studio website, and then refresh this account on the Accounts page',
   'accounts.refresh': 'Refresh now',
   'accounts.refreshAll': 'Refresh all',
   'accounts.refreshed': '{name} refreshed: {tier}, {models} models',
@@ -231,6 +233,21 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.selectedCount': '{count} selected',
   'accounts.totalCount': '{count} accounts',
   'accounts.totalCountOne': '1 account',
+  'accounts.sort': 'Sort',
+  'accounts.sortName': 'Name',
+  'accounts.sortAdded': 'Added',
+  'accounts.sortState': 'Status',
+  'accounts.sortTier': 'Tier',
+  'accounts.sortClickAgain': 'Click again: {direction}',
+  'accounts.sortNameAsc': 'A → Z',
+  'accounts.sortNameDesc': 'Z → A',
+  'accounts.sortAddedAsc': 'Oldest first',
+  'accounts.sortAddedDesc': 'Newest first',
+  'accounts.sortStateAsc': 'Needs attention first',
+  'accounts.sortStateDesc': 'Ready first',
+  'accounts.sortTierAsc': 'Ultra first',
+  'accounts.sortTierDesc': 'Free first',
+  'accounts.addedDate': 'Added {date}',
   'accounts.bulk': 'Bulk actions',
   'accounts.bulkEnabled': 'Enabled {count} accounts, {failed} failed',
   'accounts.bulkDisabled': 'Disabled {count} accounts, {failed} failed',
@@ -322,6 +339,12 @@ export const messages: Record<TranslationKey, string> = {
   'logs.reply': 'Reply',
   'logs.outputTotal': 'Output',
   'logs.averageSpeed': 'Avg speed',
+  'logs.speedWarn.buffered':
+    'Upstream generated most of the output before returning it in a burst; computed over total request duration, so it is lower than actual output speed',
+  'logs.speedWarn.stalled':
+    'A long pause occurred mid-stream after the first token; includes stall time, so it is lower than actual output speed',
+  'logs.speedNote.whole_request':
+    'Computed from when the request was sent upstream to the last chunk, including time before the first token, so it is lower than actual output speed',
   'logs.firstToken': 'First token',
   'logs.firstTokenShort': 'First token',
   'logs.details': 'Details',
@@ -574,12 +597,25 @@ export const messages: Record<TranslationKey, string> = {
   'settings.waaBackendSpiderMonkey': 'SpiderMonkey',
   'settings.waaBackendHelp':
     'WAA is the verification program AI Studio runs before each generation. SpiderMonkey runs it inside the service without Camoufox, using about 150 MB of memory per account; Camoufox runs it in an AI Studio page opened in the background for each account, using about 0.5 GB per account, and is downloaded on first use. Account sign-in uses a browser either way',
+  'settings.section.advanced': 'Advanced',
+  'settings.camoufoxOnlyHint':
+    'Available when the WAA backend under Runtime & channels is set to Camoufox',
+  'settings.camoufoxHeaded': 'Visible browser window',
+  'settings.camoufoxHeadedHelp':
+    'When on, each active account opens a headed browser window so you can watch AI Studio pages and conversations live to troubleshoot; closing a window interrupts the request that account is handling. While enabled, the service uses the system clipboard to paste prompts, so content you copy may be overwritten; minimizing a window causes the browser to throttle the page and adds a few seconds to requests. When off, browsers run headless in the background',
+  'settings.camoufoxHeadedNoDisplay':
+    'This device has no graphical display (such as Linux without a desktop, or Docker); browsers still run headless when this is on',
+  'settings.camoufoxBrowserMode': 'Browser instances',
+  'settings.camoufoxBrowserModeHelp':
+    '"One per account" (default) opens a separate browser for each account. "Share one browser" runs accounts isolated from each other in one browser (each account still gets its own visible window when visible browser window is on), starting faster and using less memory with 3 or more accounts. With 1 or 2 accounts, "One per account" is lighter',
+  'settings.camoufoxBrowserModeIsolated': 'One per account',
+  'settings.camoufoxBrowserModeShared': 'Share one browser',
   'settings.helpFor': 'About {label}',
   'settings.section.runtime': 'Runtime & channels',
   'settings.section.models': 'Models & protocols',
   'settings.workerCapacity': 'Worker capacity',
   'settings.workerCapacityHelp':
-    'The slider ends set warm Workers and the peak limit: warm Workers are the accounts preloaded at startup, the peak limit is the most Workers running at once. Camoufox startup concurrency is how many Workers cold-start together; per-account concurrency is how many requests one account runs at once',
+    'The slider ends set warm Workers and the peak limit: warm Workers are the accounts preloaded and kept running (0 skips preloading, starts accounts on demand for requests, and closes them after idle timeout), and the peak limit is the most Workers running at once. Camoufox startup concurrency is how many Workers cold-start together; per-account concurrency is how many requests one account runs at once',
   'settings.capacitySummary': 'Up to {requests} concurrent requests across {accounts} accounts',
   'settings.capacitySummaryOne': 'Up to {requests} concurrent requests on 1 account',
   'settings.accountOrderDrag': 'Drag {account} to reorder',
@@ -597,6 +633,15 @@ export const messages: Record<TranslationKey, string> = {
   'settings.maxQuotaSwitchesOff': 'Unlimited',
   'settings.maxQuotaSwitchesCount': 'Number of switches',
   'settings.maxQuotaSwitchesUnit': 'switches',
+  'settings.fileSharing': 'Share links',
+  'settings.fileSharingHelp':
+    'When on, uploaded files and generated videos are set to "Anyone with the link can view", and the result includes a Google Drive link that previews or plays without signing in. A single request can set share=true or share=false; when off, nothing is shared and requests with share=true fail',
+  'settings.fileSharingUploads': 'Uploaded files',
+  'settings.fileSharingVideos': 'Generated videos',
+  'settings.maxHighDemandSwitches': 'High-demand switch limit',
+  'settings.maxHighDemandSwitchesHelp':
+    'How many times one request may switch accounts after Google returns 503 (the model is experiencing high demand). When it matches the account switch limit, both kinds of failure share one count; 0 returns the 503 to the client without switching',
+  'settings.maxHighDemandSwitchesShared': 'Same as account switch limit',
   'settings.accountSwitchInterval': 'Minimum switch interval',
   'settings.accountSwitchIntervalHelp':
     'When a request switches accounts, the next account waits at least this long before contacting Google, so a request does not burn through every account within seconds',
@@ -2277,7 +2322,7 @@ export const messages: Record<TranslationKey, string> = {
   'settings.accountSearch': 'Search accounts',
   'settings.accountNone': 'No matching accounts',
   'settings.keyAccountsClear': 'Use all accounts',
-  'settings.hedgeModelsNone': 'No models selected',
+  'settings.hedgeModelsNone': 'Models with automatic continuation',
   'settings.hedgeModelsSome': 'Selected models',
   'settings.modelSearch': 'Search models',
   'settings.modelNone': 'No matching models',
@@ -2334,6 +2379,11 @@ export const messages: Record<TranslationKey, string> = {
     'Write a newline every 10 seconds while waiting so reverse proxies keep the connection open',
   'settings.fakeStreamHelp':
     'Streaming requests get the full result before streaming it, with heartbeats while waiting and retries on another account on failure',
+  'settings.outputContinuationStep': 'Long output per-round limit',
+  'settings.outputContinuationStepHelp':
+    'Maximum output tokens per round; longer output continues automatically in the next round. AI Studio uses 32768',
+  'settings.outputContinuationStepOfficial': '32768 (same as AI Studio)',
+  'settings.outputContinuationStepPresets': 'Choose a preset',
   'settings.youtubeLinksHelp': 'Send YouTube links in user message text to the model as video',
   'settings.initTimeoutHelp': 'Maximum WAA initialization time per account.',
   'settings.requestTimeoutHelp':
@@ -2452,6 +2502,13 @@ export const messages: Record<TranslationKey, string> = {
   'usage.successRateHelp':
     'Succeeded ÷ (requests − client cancellations). Tool calls, output limits and upstream stops count as succeeded',
   'usage.tokens': 'Tokens',
+  'usage.upstreamCalls': 'Upstream calls',
+  'usage.upstreamCallsHelp':
+    'Generation calls sent to AI Studio, including each retry on another account after a failure and each backup request, counted under the account each call used',
+  'usage.upstreamRate': 'Upstream success',
+  'usage.upstreamRateHelp': 'Share of upstream calls that succeeded, not counting cancelled calls',
+  'usage.searches': 'Searches',
+  'usage.searchesHelp': 'Requests that ran Google Search (the reply includes search sources)',
   'usage.throughput': 'Current throughput',
   'usage.throughputHelp':
     'Average requests and tokens completed per minute over the last {minutes} minutes',

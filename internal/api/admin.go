@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,7 @@ import (
 	"github.com/Mag1cFall/AIStudio2API/internal/webui"
 )
 
-// AdminService 定义管理端需要的权威状态能力
+// AdminService 定义管理端依赖的账户、配置、启停、请求与事件服务接口
 type AdminService interface {
 	Status(context.Context) (AdminStatus, error)
 	CatalogModels(context.Context) ([]aistudio.Model, error)
@@ -51,7 +52,6 @@ type AdminService interface {
 	RecordAccessLog(AccessLog)
 }
 
-// AdminStatus 表示管理端运行状态
 type AdminStatus struct {
 	State          string                     `json:"state"`
 	Running        bool                       `json:"running"`
@@ -62,7 +62,8 @@ type AdminStatus struct {
 	Camoufox       camoufoxnative.Preparation `json:"camoufox"`
 	ChromeImport   bool                       `json:"chrome_import"`
 	// Transition 是生成服务正在进行的启动或停止步骤，没有时省略
-	// 启动：probe_proxies 检测代理池，wait_camoufox 等待 Camoufox 下载，wait_catalog 等待首个账户读取模型目录，start_prewarm 开始预热 WAA Worker
+	// 启动：probe_proxies 检测代理池，wait_camoufox 等待 Camoufox 下载
+	// 启动续：wait_catalog 等待首个账户读取模型目录，start_prewarm 开始预热 WAA Worker
 	// 停止：cancel_requests 停止在途请求，wait_catalog_stop 等待模型目录同步停止，close_workers 关闭 WAA Worker
 	Transition string `json:"transition,omitempty"`
 	// TransitionSince 是进入当前步骤的时刻，没有步骤时省略
@@ -78,7 +79,6 @@ type InvalidConfigValue struct {
 	Reason string `json:"reason"`
 }
 
-// AdminLog 表示管理页面展示的一条运行日志
 type AdminLog struct {
 	Time    time.Time   `json:"time"`
 	Level   string      `json:"level"`
@@ -104,7 +104,6 @@ type LogStage struct {
 	State string `json:"state,omitempty"`
 }
 
-// RequestLog 保存可关联的请求状态、用量与诊断字段
 type RequestLog struct {
 	ID                     string                 `json:"id"`
 	State                  string                 `json:"state"`
@@ -141,7 +140,7 @@ type RequestLogProofPhases struct {
 	SettingsSkipped int `json:"settings_skipped,omitempty"`
 }
 
-// RequestLogUsage 区分输入、缓存命中、思考、回复与首字之后的输出速率
+// RequestLogUsage 区分输入、缓存命中、思考、回复与输出速率；SpeedWarning 非空时标黄提示异常，SpeedNote 非空时仅说明估算口径
 type RequestLogUsage struct {
 	InputTokens            int64   `json:"input_tokens"`
 	CachedTokens           int64   `json:"cached_tokens"`
@@ -150,14 +149,20 @@ type RequestLogUsage struct {
 	OutputTokens           int64   `json:"output_tokens"`
 	TotalTokens            int64   `json:"total_tokens"`
 	AverageTokensPerSecond float64 `json:"average_tokens_per_second,omitempty"`
+	SpeedWarning           string  `json:"speed_warning,omitempty"`
+	SpeedNote              string  `json:"speed_note,omitempty"`
 }
 
-// AccessLog 表示一次公开 API 请求的最终访问记录
 type AccessLog struct {
 	Status                 int
 	Latency                time.Duration
 	FirstEvent             time.Duration
 	FirstOutput            int64
+	LastOutput             time.Duration
+	OutputChunks           int
+	ReasoningChunks        int
+	MaxChunkGap            time.Duration
+	NonStream              bool
 	TrailingError          string
 	QueueWait              time.Duration
 	Proof                  ProofTiming
@@ -191,9 +196,10 @@ type AccessLog struct {
 	Authorized             bool
 	// APIKey 是请求所用 API key 的标识，没有配置 key 时为空
 	APIKey string
+	// Searched 表示上游响应带有 Google 搜索依据
+	Searched bool
 }
 
-// AdminAccountCounts 表示账户状态计数
 type AdminAccountCounts struct {
 	Total        int `json:"total"`
 	Ready        int `json:"ready"`
@@ -202,7 +208,6 @@ type AdminAccountCounts struct {
 	AuthRequired int `json:"auth_required"`
 }
 
-// AdminAccount 表示管理端账户摘要
 type AdminAccount struct {
 	ID          string   `json:"id"`
 	Label       string   `json:"label"`
@@ -217,11 +222,13 @@ type AdminAccount struct {
 	BenefitTier string   `json:"benefit_tier"`
 	Message     string   `json:"message"`
 
+	// AddedAt 是账户初次加入的时间，旧账户配置未记录时取目录创建时间或配置文件时间
+	AddedAt *time.Time `json:"added_at,omitempty"`
 	// PairingRenewedAt 是远程配对账户最近一次由原电脑续签的时间，没有经配对续签时省略
 	PairingRenewedAt *time.Time `json:"pairing_renewed_at,omitempty"`
 
 	// Transition 是账户正在进行的后台操作，没有时省略
-	// draining 为停用后等待在途请求结束并关闭 Worker，syncing 为启用、添加、导入或重新登录后同步模型目录，saving 为保存配置或登录状态，refreshing 为立即刷新
+	// draining 停用排水并关 Worker，syncing 同步模型目录，saving 保存配置或登录态，refreshing 立即刷新
 	Transition string `json:"transition,omitempty"`
 	// TransitionStep 是后台操作当前的步骤，操作没有分步时省略
 	// waiting 为等该账户的在途请求结束，catalog 为读取权益与模型目录，verifying 为发一次生成请求核对验证状态
@@ -231,13 +238,13 @@ type AdminAccount struct {
 	TransitionTotal int `json:"transition_total,omitempty"`
 	// TransitionSince 是进入当前操作或步骤的时刻，没有后台操作时省略
 	TransitionSince *time.Time `json:"transition_since,omitempty"`
-	// ActiveRequests 是账户上进行中的请求数
-	ActiveRequests int `json:"active_requests"`
+	ActiveRequests  int        `json:"active_requests"`
 	// CatalogError 是已有模型目录的账户最近一次目录同步失败的原因，下一次同步成功后省略
 	CatalogError string `json:"catalog_error,omitempty"`
 	// VerificationRequired 表示账户因上游要求验证而受限，可在验证页完成验证后恢复
 	VerificationRequired bool `json:"verification_required,omitempty"`
-	// DeviceBoundSession 表示账户会话带 __Secure-1PSIDRTS 且缺少本地与远程续签材料，约 2 小时内失效
+	// DeviceBoundSession 表示账户处于无本地 Chrome OAuth 与远程配对续签材料的设备绑定会话，约 2 小时内失效
+	// 判定依据为已持久化 device_bound 标记，或含 __Secure-1PSIDRTS、DBSC 载荷长度的 __Secure-1PSIDTS / __Secure-3PSIDTS
 	DeviceBoundSession bool `json:"device_bound_session,omitempty"`
 	// MigratedModels 是账户目录中被 Google 迁移到任务接口的模型 ID，没有时省略
 	MigratedModels []string `json:"migrated_models,omitempty"`
@@ -255,7 +262,6 @@ type AccountExit struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// AdminProxy 表示代理池中一个代理的可用性与绑定账户数
 type AdminProxy struct {
 	Proxy     string     `json:"proxy"`
 	Available bool       `json:"available"`
@@ -264,7 +270,6 @@ type AdminProxy struct {
 	Error     string     `json:"error,omitempty"`
 }
 
-// AdminAccountRefresh 表示一次手动刷新后的账户与刷新前后的权益和模型数
 type AdminAccountRefresh struct {
 	Account        AdminAccount `json:"account"`
 	PreviousTier   string       `json:"previous_tier"`
@@ -273,7 +278,6 @@ type AdminAccountRefresh struct {
 	Models         int          `json:"models"`
 }
 
-// AccountInput 表示已有账户配置
 type AccountInput struct {
 	Label    string `json:"label"`
 	Note     string `json:"note"`
@@ -283,20 +287,17 @@ type AccountInput struct {
 	Timezone string `json:"timezone"`
 }
 
-// AccountCreateInput 表示浏览器登录的账户环境
 type AccountCreateInput struct {
 	Proxy    string `json:"proxy"`
 	Locale   string `json:"locale"`
 	Timezone string `json:"timezone"`
 }
 
-// CookieImportInput 表示识别 Cookie 中账户时提交的 Cookie 文本与出口代理
 type CookieImportInput struct {
 	Cookies string `json:"cookies"`
 	Proxy   string `json:"proxy"`
 }
 
-// ChromeImportProfile 表示可从本机 Chrome 导入的账号
 type ChromeImportProfile struct {
 	ID          string `json:"id"`
 	Profile     string `json:"profile"`
@@ -310,13 +311,11 @@ type ChromeImportProfile struct {
 	Restricted string `json:"restricted"`
 }
 
-// ChromeTierCheckInput 是按需检测本机 Chrome 账号权益的请求参数
 type ChromeTierCheckInput struct {
 	AccountIDs []string `json:"account_ids"`
 	Proxy      string   `json:"proxy"`
 }
 
-// ChromeProfileTier 是按需检测单个本机 Chrome 账号权益的流式结果
 type ChromeProfileTier struct {
 	ID          string `json:"id"`
 	BenefitTier string `json:"benefit_tier,omitempty"`
@@ -324,7 +323,7 @@ type ChromeProfileTier struct {
 	Error       string `json:"error,omitempty"`
 }
 
-// CookieBrowser 表示本机开启远程调试的浏览器与其中登录 AI Studio 的账户
+// CookieBrowser 表示远程调试浏览器或粘贴 Cookie 中识别出的单个 AI Studio 账户条目
 type CookieBrowser struct {
 	Address   string `json:"address"`
 	Browser   string `json:"browser"`
@@ -336,7 +335,8 @@ type CookieBrowser struct {
 	// Restricted 是该账户服务受限的原因，受限的账户不能导入
 	Restricted string `json:"restricted"`
 
-	// DeviceBound 表示 Cookie 带 __Secure-1PSIDRTS，会话绑定原浏览器所在的设备，导入的副本约 2 小时内失效
+	// DeviceBound 表示会话为缺少本地 Chrome OAuth 续签材料的设备绑定副本，导入后约 2 小时内失效
+	// 判定依据为含持久化 device_bound 标记、__Secure-1PSIDRTS 或 DBSC 载荷长度的 __Secure-1PSIDTS / __Secure-3PSIDTS
 	DeviceBound bool `json:"device_bound"`
 	// SignInRequired 表示该账户已导入且需要重新登录，导入时原地更新它的认证状态
 	SignInRequired bool `json:"sign_in_required"`
@@ -344,7 +344,6 @@ type CookieBrowser struct {
 	BenefitTier string `json:"benefit_tier,omitempty"`
 }
 
-// ChromeImportInput 表示批量导入的 Chrome 账号与账户环境
 type ChromeImportInput struct {
 	AccountIDs []string `json:"account_ids"`
 	Proxy      string   `json:"proxy"`
@@ -352,7 +351,6 @@ type ChromeImportInput struct {
 	Timezone   string   `json:"timezone"`
 }
 
-// RuntimeConfig 表示全局运行配置
 type RuntimeConfig struct {
 	AutoStart                 bool                 `json:"auto_start"`
 	HideDockIcon              bool                 `json:"hide_dock_icon"`
@@ -366,6 +364,9 @@ type RuntimeConfig struct {
 	NonstreamKeepalive        bool                 `json:"nonstream_keepalive"`
 	FakeStream                bool                 `json:"fake_stream"`
 	YouTubeLinks              bool                 `json:"youtube_links"`
+	FileSharing               bool                 `json:"file_sharing"`
+	FileSharingUploads        bool                 `json:"file_sharing_uploads"`
+	FileSharingVideos         bool                 `json:"file_sharing_videos"`
 	StripThoughtSignatures    bool                 `json:"strip_thought_signatures"`
 	SearchModelAliases        bool                 `json:"search_model_aliases"`
 	DiscoverHiddenModels      bool                 `json:"discover_hidden_models"`
@@ -375,6 +376,7 @@ type RuntimeConfig struct {
 	FirstEventTimeout         string               `json:"first_event_timeout"`
 	ContinuationRewrite       bool                 `json:"continuation_rewrite"`
 	ContinuationPrompt        string               `json:"continuation_prompt"`
+	OutputContinuationStep    int                  `json:"output_continuation_step"`
 	ReplyTool                 bool                 `json:"reply_tool"`
 	UserMessageRewrite        string               `json:"user_message_rewrite"`
 	ThinkingGuard             bool                 `json:"thinking_guard"`
@@ -404,6 +406,7 @@ type RuntimeConfig struct {
 	MaxAccountSwitches        int                  `json:"max_account_switches"`
 	AccountSwitchInterval     string               `json:"account_switch_interval"`
 	MaxQuotaSwitches          string               `json:"max_quota_switches"`
+	MaxHighDemandSwitches     string               `json:"max_high_demand_switches"`
 	UpstreamChannels          []string             `json:"upstream_channels"`
 	ModelMapping              string               `json:"model_mapping"`
 	ModelChannels             string               `json:"model_channels"`
@@ -412,6 +415,9 @@ type RuntimeConfig struct {
 	ClientPromptRules         string               `json:"client_prompt_rules"`
 	APIKeyAccounts            string               `json:"api_key_accounts"`
 	WAABackend                string               `json:"waa_backend"`
+	CamoufoxHeaded            bool                 `json:"camoufox_headed"`
+	CamoufoxBrowserMode       string               `json:"camoufox_browser_mode"`
+	CamoufoxDisplayAvailable  bool                 `json:"camoufox_display_available"`
 	MediaOutput               string               `json:"media_output"`
 	MediaBaseURL              string               `json:"media_base_url"`
 	BuildChatModels           bool                 `json:"build_chat_models"`
@@ -424,7 +430,6 @@ type RuntimeConfig struct {
 	Invalid                   []InvalidConfigValue `json:"invalid"`
 }
 
-// AdminCooldown 表示账户模型冷却
 type AdminCooldown struct {
 	AccountID    string    `json:"account_id"`
 	AccountLabel string    `json:"account_label"`
@@ -435,7 +440,6 @@ type AdminCooldown struct {
 	Reason       string    `json:"reason,omitempty"`
 }
 
-// AdminRequest 表示活动请求摘要
 type AdminRequest struct {
 	ID           string    `json:"id"`
 	Model        string    `json:"model"`
@@ -450,7 +454,8 @@ type AdminRequest struct {
 	LastDataAt time.Time `json:"last_data_at,omitzero"`
 }
 
-// AdminEvent 表示管理端增量事件
+// AdminEvent 是管理事件流中的一个事件
+// Data 为 json.RawMessage 时是已编码的事件数据，管理事件流原样写出
 type AdminEvent struct {
 	Type string `json:"type"`
 	Data any    `json:"data"`
@@ -545,7 +550,7 @@ func (s *server) handleChromeImportProfiles(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string][]ChromeImportProfile{"profiles": profiles})
 }
 
-// handleCheckChromeImportTiers 流式按行输出所选 Chrome 账号的权益检测结果（NDJSON），每完成一个账号即刷新到客户端
+// handleCheckChromeImportTiers 以 NDJSON 逐条输出所选 Chrome 账号的权益检测结果；首条结果前出错仍返回常规错误 JSON
 func (s *server) handleCheckChromeImportTiers(w http.ResponseWriter, r *http.Request) {
 	var input ChromeTierCheckInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -619,7 +624,6 @@ func (s *server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]AdminAccount{"account": account})
 }
 
-// handleSetAccountState 把账户改为正文 state 给出的就绪或停用
 func (s *server) handleSetAccountState(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		State string `json:"state"`
@@ -662,7 +666,6 @@ func (s *server) handleStartService(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
-// handleDownloadCamoufox 在后台重新开始下载 Camoufox 并返回服务状态
 func (s *server) handleDownloadCamoufox(w http.ResponseWriter, r *http.Request) {
 	status, err := s.config.Admin.DownloadCamoufox(r.Context())
 	if err != nil {
@@ -707,7 +710,6 @@ func (s *server) handleRuntimeConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, config)
 }
 
-// handleFirstEventLatencies 返回各模型与通道近期原请求首事件等待的 p95
 func (s *server) handleFirstEventLatencies(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]FirstEventLatency{"latencies": s.config.Admin.FirstEventLatencies()})
 }
@@ -765,6 +767,28 @@ func (s *server) handleCancelRequest(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// adminEventBatchLimit 是单次管理事件流写入合并的最大事件数
+const adminEventBatchLimit = 64
+
+func appendAdminEventSSE(buf *bytes.Buffer, event AdminEvent) error {
+	buf.WriteString("data: ")
+	if encoded, ok := event.Data.(json.RawMessage); ok {
+		buf.WriteString(`{"type":`)
+		buf.Write(appendJSONString(nil, event.Type))
+		buf.WriteString(`,"data":`)
+		buf.Write(encoded)
+		buf.WriteString("}\n\n")
+		return nil
+	}
+	data, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	buf.Write(data)
+	buf.WriteString("\n\n")
+	return nil
+}
+
 func (s *server) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 	events, err := s.config.Admin.Events(r.Context())
 	if err != nil {
@@ -775,6 +799,19 @@ func (s *server) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tasks := s.accountTasks.subscribe(r.Context())
+	var buf bytes.Buffer
+	buf.Grow(4096)
+	flushBuf := func() error {
+		if buf.Len() == 0 {
+			return nil
+		}
+		_, writeErr := w.Write(buf.Bytes())
+		buf.Reset()
+		if writeErr != nil {
+			return writeErr
+		}
+		return flushResponse(w)
+	}
 	for {
 		select {
 		case <-r.Context().Done():
@@ -783,11 +820,36 @@ func (s *server) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if err := writeSSE(w, "", event); err != nil {
+			if err := appendAdminEventSSE(&buf, event); err != nil {
+				return
+			}
+			closed := false
+			for count := 1; count < adminEventBatchLimit; count++ {
+				select {
+				case next, nextOK := <-events:
+					if !nextOK {
+						closed = true
+						count = adminEventBatchLimit
+						break
+					}
+					if err := appendAdminEventSSE(&buf, next); err != nil {
+						return
+					}
+				default:
+					count = adminEventBatchLimit
+				}
+			}
+			if err := flushBuf(); err != nil {
+				return
+			}
+			if closed {
 				return
 			}
 		case list := <-tasks:
-			if err := writeSSE(w, "", AdminEvent{Type: "account_tasks", Data: map[string][]AccountTask{"tasks": list}}); err != nil {
+			if err := appendAdminEventSSE(&buf, AdminEvent{Type: "account_tasks", Data: map[string][]AccountTask{"tasks": list}}); err != nil {
+				return
+			}
+			if err := flushBuf(); err != nil {
 				return
 			}
 		}
@@ -801,13 +863,19 @@ func writeAdminUpstreamError(w http.ResponseWriter, err error) {
 	writeAdminError(w, statusFromError(err), codeFromError(err, "upstream_error"), err.Error())
 }
 
-// handleI18nMessages 只读返回指定语言的服务文案翻译表，接受 gzip 时直接透传内嵌压缩字节
+// handleI18nMessages 只读返回指定语言的服务文案翻译表，按内容 ETag 支持 304 条件缓存，接受 gzip 时直接透传内嵌压缩字节
 func (s *server) handleI18nMessages(w http.ResponseWriter, r *http.Request) {
 	locale := r.PathValue("locale")
 	header := w.Header()
-	header.Set("Cache-Control", "no-store")
+	header.Set("Cache-Control", "no-cache")
 	header.Set("Content-Type", "application/json; charset=utf-8")
 	if locale == i18n.Source {
+		const sourceETag = `"i18n-source"`
+		header.Set("ETag", sourceETag)
+		if webui.ETagMatches(r.Header.Get("If-None-Match"), sourceETag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		header.Set("Content-Length", "2")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("{}"))
@@ -818,8 +886,14 @@ func (s *server) handleI18nMessages(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	etag := webui.WeakETag(gz)
 	header.Add("Vary", "Accept-Encoding")
-	if webui.AcceptsGzip(r.Header.Get("Accept-Encoding")) {
+	header.Set("ETag", etag)
+	if webui.ETagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if webui.AcceptsEncoding(r.Header.Get("Accept-Encoding"), "gzip") {
 		header.Set("Content-Encoding", "gzip")
 		header.Set("Content-Length", strconv.Itoa(len(gz)))
 		w.WriteHeader(http.StatusOK)

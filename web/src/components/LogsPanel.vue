@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue'
 import { useI18n, type TranslationKey } from '@/i18n'
 import { clearSearchOnEscape } from '@/keyboard'
 import type { AdminLog } from '@/types'
@@ -8,7 +18,7 @@ import UiSelect, { keepSelected } from './UiSelect.vue'
 import RequestLogCard from './RequestLogCard.vue'
 import StageLogCard from './StageLogCard.vue'
 import LogText from './LogText.vue'
-import { groupLogs, requestSources, type LogRow } from '@/logs'
+import { createLogGrouper, requestSources, type LogGroupSnapshot, type LogRow } from '@/logs'
 import { reducedMotion, standardEase, type CollapseResize } from '@/motion'
 import { useQueryParam, useQueryText } from '@/url'
 
@@ -47,7 +57,6 @@ const minSourceWidth = 96
 const metricsWidth = 694
 // messageMinWidth 是拖动来源列时保留给消息列的最小宽度，单位 px
 const messageMinWidth = 360
-// outputWidth 是日志区的 clientWidth，outputHeight 是可视高度，由尺寸观察在每次布局之后记录
 const outputWidth = ref(0)
 const outputHeight = ref(800)
 // maxSourceWidth 返回来源列可拖到的最大宽度：当前日志区宽度减去时间、级别、列间距与消息列保留的宽度
@@ -72,13 +81,17 @@ const outputResize = new ResizeObserver(() => {
 let resizeStartX = 0
 let resizeStartWidth = 0
 
+// active 表示当前页签处于前台，KeepAlive 停用期间跳过后台日志分组与动画帧调度
+const active = ref(true)
+const grouper = createLogGrouper()
+const grouped = computed<LogGroupSnapshot>((previous) => {
+  if (!active.value && previous !== undefined) return previous
+  return grouper.update(props.logs)
+})
+
 // sources 是日志中出现过的来源与当前选中的来源，来源集合不变时沿用原数组，来源下拉不随每批日志重新渲染
 const sources = computed<string[]>((previous) => {
-  const next = keepSelected(
-    Array.from(new Set(props.logs.map((entry) => entry.source).filter(Boolean))).sort(),
-    source.value,
-    'ALL',
-  )
+  const next = keepSelected(grouped.value.sources, source.value, 'ALL')
   return previous?.length === next.length && previous.every((item, index) => item === next[index])
     ? previous
     : next
@@ -91,20 +104,17 @@ const sourceKeys: Partial<Record<string, TranslationKey>> = {
   request: 'logs.sources.request',
 }
 
-// sourceName 返回来源的显示名
 function sourceName(source: string): string {
   const key = sourceKeys[source]
   return key === undefined ? source : t(key)
 }
 
-// sourceLabel 是来源列文字，请求卡片依次列出用到的账户
 function sourceLabel(row: LogRow): string {
   return row.entry.request
     ? requestSources(row).map(sourceName).join(' → ')
     : sourceName(row.entry.source)
 }
 
-// matchText 判断文字的原文或界面语言译文是否含搜索词
 function matchText(text: string, query: string): boolean {
   return text.toLowerCase().includes(query) || logText(text).toLowerCase().includes(query)
 }
@@ -133,13 +143,7 @@ function matchLog(entry: AdminLog, query: string): boolean {
   return false
 }
 
-// previousRows 是上次分组的行，事件不变的行沿用原对象，未变化的行不重新渲染
-let previousRows = new Map<string, LogRow>()
-const rows = computed(() => {
-  const next = groupLogs(props.logs, previousRows)
-  previousRows = new Map(next.map((row) => [row.key, row]))
-  return next
-})
+const rows = computed(() => grouped.value.rows)
 // filteredLogs 按级别、来源与搜索筛选日志行，请求卡片的警告、错误与搜索和阶段卡片的任一步骤命中即显示，请求卡片的信息按最终级别筛选
 const filteredLogs = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -180,7 +184,6 @@ let measuredDpr = 0
 // animatingRows 记录正在执行展开或收起过渡的行及其清理定时器，过渡期间不覆盖行高缓存
 const animatingRows = new Map<string, number>()
 
-// snapDevPx 把 CSS 像素值对齐到当前设备像素比的整数设备像素
 function snapDevPx(px: number): number {
   const dpr = window.devicePixelRatio || 1
   return Math.round(px * dpr) / dpr
@@ -202,7 +205,6 @@ function scheduleRowRemeasure(key: string, duration: number): void {
   animatingRows.set(key, timer)
 }
 
-// virtualState 计算视口可见区间及上下占位高度，仅在超出阈值时启用
 const virtualState = computed(() => {
   const list = visibleLogs.value
   const n = list.length
@@ -243,7 +245,6 @@ const virtualState = computed(() => {
   const totalH = offsets[n]!
   const top = Math.max(0, scrollTop.value)
   const bottom = top + viewH
-  // 二分查找首行
   let lo = 0
   let hi = n
   while (lo < hi) {
@@ -324,7 +325,6 @@ function syncRowHeights(): void {
 }
 watch(() => virtualState.value.rows, syncRowHeights, { flush: 'post' })
 
-// pinWindow 自动滚动关闭时固定当前窗口首行，开启时恢复跟随末尾
 function pinWindow(): void {
   pinnedKey.value = autoScroll.value ? undefined : visibleLogs.value[0]?.key
 }
@@ -339,6 +339,7 @@ watch([level, source, search], () => {
   displayLimit.value = 200
   pinnedKey.value = undefined
   pinWindow()
+  if (autoScroll.value) void nextTick(scrollToBottom)
 })
 
 // logGridStyle 设置来源列与级别列宽度，未手动拖动时首帧即按容器宽自适应（output 内边距 16 px，170 + 694 - 16 = 848）
@@ -360,14 +361,14 @@ function levelLabel(value: (typeof levels)[number]): string {
   return t(keys[value])
 }
 
-// glide 是进行中的滚到末尾动画帧，没有动画时为 0
+// glide 是进行中的平滑滚动（滚到底部或跟随展开）动画帧 ID，空闲为 0
 let glide = 0
 // pinFrame 是等待中的滚到末尾动画帧，没有时为 0
 let pinFrame = 0
 
 // scrollToBottom 在下一帧绘制前滚到末尾，布局随这一帧完成，不在更新日志的任务中强制同步布局
 function scrollToBottom(): void {
-  if (!autoScroll.value || glide !== 0 || pinFrame !== 0) return
+  if (!active.value || !autoScroll.value || glide !== 0 || pinFrame !== 0) return
   pinFrame = requestAnimationFrame(() => {
     pinFrame = 0
     output.value!.scrollTop = output.value!.scrollHeight
@@ -399,11 +400,10 @@ function glideToBottom(): void {
   glide = requestAnimationFrame(step)
 }
 
-// openRows 是展开详情的请求与阶段日志行和显示全文的普通日志行
 const openRows = reactive(new Set<string>())
 // clippedRows 是消息超过两行而被折叠的普通日志行
 const clippedRows = reactive(new Set<string>())
-// revealMargin 是展开详情滚入视野后与日志区边缘保留的距离
+// revealMargin 是展开详情滚入视野后与日志区边缘保留的距离，单位 px
 const revealMargin = 8
 
 function setRowOpen(key: string, open: boolean): void {
@@ -412,7 +412,6 @@ function setRowOpen(key: string, open: boolean): void {
   if (virtualState.value.virtual && !animatingRows.has(key)) void nextTick(syncRowHeights)
 }
 
-// expandable 判断日志行能否展开
 function expandable(row: LogRow): boolean {
   return Boolean(row.entry.request || row.stage) || clippedRows.has(row.key)
 }
@@ -468,7 +467,6 @@ function followDetails(event: Event): void {
   if (shift !== 0) scrollAlong(shift, duration)
 }
 
-// cancelGlide 在用户滚轮或按下指针时取消进行中的缓动滚动
 function cancelGlide(): void {
   cancelAnimationFrame(glide)
   glide = 0
@@ -484,7 +482,6 @@ function followScroll(): void {
   else if (!autoScroll.value && distance <= 10) autoScroll.value = true
 }
 
-// clock 以本地 24 小时制“时:分:秒”显示日志时间
 function clock(time: string): string {
   const date = new Date(time)
   return [date.getHours(), date.getMinutes(), date.getSeconds()]
@@ -535,9 +532,21 @@ watch(autoScroll, (enabled) => {
 })
 onMounted(() => outputResize.observe(output.value!))
 onActivated(() => {
-  const element = output.value!
-  element.scrollTop = autoScroll.value ? element.scrollHeight : scrollTop.value
-  scrollToBottom()
+  active.value = true
+  void nextTick(() => {
+    const element = output.value!
+    element.scrollTop = autoScroll.value ? element.scrollHeight : scrollTop.value
+    scrollToBottom()
+  })
+})
+onDeactivated(() => {
+  active.value = false
+  cancelAnimationFrame(glide)
+  cancelAnimationFrame(pinFrame)
+  cancelAnimationFrame(heightMeasureFrame)
+  glide = 0
+  pinFrame = 0
+  heightMeasureFrame = 0
 })
 onUnmounted(() => {
   cancelAnimationFrame(glide)
@@ -793,7 +802,6 @@ onUnmounted(() => {
   padding-left: 0.5rem;
 }
 
-/* 时间、级别与来源为浅色小字，时间为等宽数字 */
 .log-time {
   color: var(--color-gray-500);
   font-variant-numeric: tabular-nums;

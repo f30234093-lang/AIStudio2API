@@ -4,26 +4,69 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/Mag1cFall/AIStudio2API/internal/base64simd"
 )
 
-// interactionThinkingLevels 把 GenerateContent thinking level 换算为 Interaction 枚举，含 extra_high(5)
+// interactionThinkingLevels 将内部思考档位映射为 Interaction 枚举 1..5
+// 映射关系：minimal(4)->1、low(1)->2、medium(2)->3、high(3)->4、extra_high(5)->5
 var interactionThinkingLevels = map[int64]int64{4: 1, 1: 2, 2: 3, 3: 4, 5: 5}
 
 // interactionCancelTimeout 是取消后台任务的期限，包含等待账户请求槽位的时间
 const interactionCancelTimeout = time.Minute
 
-// interactionMediaMIME 是 content delta 各媒体字段的 MIME 枚举表，与官网前端相同
+// 对齐官网 GetInteractionStream 退避重连参数：
+// 1s -> 2s -> 4s -> 8s -> 16s -> 30s 上限，75%–100% 抖动；RPC 码 4 与 16 的重连合计最多 3 次，码 16 只在该次取流持续满 1 分钟后失败时重连；
+// 建流 403 短竞态单独限制次数避免确定性权限错误长时间空等
+var (
+	interactionStreamMaxRetries                = 5
+	interactionStreamMaxDeadlineAuthRetries    = 3
+	interactionStreamUnauthenticatedRetryAfter = time.Minute
+	interactionStreamMaxForbiddenRetries       = 3
+	interactionStreamRetryBase                 = time.Second
+	interactionStreamRetryCap                  = 30 * time.Second
+	interactionStreamRetryJitter               = func() float64 { return 0.75 + 0.25*rand.Float64() }
+)
+
+// 对齐官网 CancelInteraction 遇 RPC 码 5（NOT_FOUND）时自首次发送起 2 秒内的重试窗口与退避参数
+var (
+	interactionCancelRetryWindow = 2 * time.Second
+	interactionCancelRetryBase   = time.Second
+	interactionCancelRetryCap    = 8 * time.Second
+)
+
+// interactionTerminalError 标记云端 Interaction 已进入终态（failed / cancelled），
+// 避免同任务重连或对已结束的任务再发送 CancelInteraction
+type interactionTerminalError struct {
+	err *RPCError
+}
+
+func (e *interactionTerminalError) Error() string { return e.err.Error() }
+
+func (e *interactionTerminalError) Unwrap() error { return e.err }
+
+func unwrapInteractionTerminalError(err error) (error, bool) {
+	var terminal *interactionTerminalError
+	if errors.As(err, &terminal) {
+		return terminal.err, true
+	}
+	return err, false
+}
+
+// interactionMediaMIME 按 content delta 索引（1 图片、2 音频、3 PDF、4 视频）定义 MIME 枚举与缺省类型
+// 依据见 docs/protocol.md「6. 函数、Google 工具、Drive 与媒体」
 var interactionMediaMIME = map[int]interactionMIME{
 	1: {codes: map[int64]string{1: "image/png", 2: "image/jpeg", 3: "image/webp", 4: "image/heic", 5: "image/heif", 7: "image/gif", 8: "image/bmp", 9: "image/tiff"}, unlisted: "image/jpeg"},
 	2: {codes: map[int64]string{1: "audio/wav", 2: "audio/mp3", 3: "audio/aiff", 4: "audio/aac", 5: "audio/ogg", 6: "audio/flac", 7: "audio/mpeg", 8: "audio/m4a", 9: "audio/l16", 10: "audio/s16le", 11: "audio/opus", 12: "audio/alaw", 13: "audio/mulaw"}, unlisted: "audio/wav"},
@@ -33,18 +76,19 @@ var interactionMediaMIME = map[int]interactionMIME{
 
 // interactionImageCode 返回内联图片的 MIME 枚举，MIME 不在图片枚举表中时返回 false
 func interactionImageCode(mime string) (int64, bool) {
+	lower := strings.ToLower(strings.TrimSpace(mime))
 	for code, value := range interactionMediaMIME[1].codes {
-		if value == mime {
+		if value == lower {
 			return code, true
 		}
 	}
 	return 0, false
 }
 
-// InteractionInlineMIME 表示该 MIME 的附件经 Interaction 模型路径与官网一样以内联数据发送，范围为图片枚举表中的类型
-func InteractionInlineMIME(mime string) bool {
+// interactionInline 表示附件经 Interaction 模型路径与官网一样以内联数据发送：图片枚举表中的图片，以及模型轮中回放的音频
+func interactionInline(role Role, mime string) bool {
 	_, ok := interactionImageCode(mime)
-	return ok
+	return ok || role == RoleAssistant && strings.HasPrefix(strings.ToLower(mime), "audio/")
 }
 
 // interactionMIME 是一类媒体的 MIME 枚举与枚举缺省或不在表中时的 MIME
@@ -114,7 +158,8 @@ func modelGenerationDefaults(model Model) GenerationDefaults {
 	return defaults
 }
 
-// EncodeCreateInteractionStreamRequest 编码官网 CreateInteractionStream 请求并返回参与 WAA 绑定的文本内容
+// EncodeCreateInteractionStreamRequest 编码 CreateInteractionStream 正文，返回 proof（field 5）偏移与绑定文本
+// 见 docs/protocol.md「Omni Interaction」
 func EncodeCreateInteractionStreamRequest(request GenerateRequest, defaults GenerationDefaults) ([]byte, int, []Content, error) {
 	capabilities := map[string]bool{}
 	if defaults.VideoOutput || defaults.VideoResolution != "" {
@@ -146,7 +191,8 @@ func EncodeCreateInteractionStreamRequest(request GenerateRequest, defaults Gene
 	return encodeInteractionRequest(request, model, defaults, route)
 }
 
-// EncodeCreateInteractionRequest 编码官网 CreateInteraction 请求并返回参与 WAA 绑定的内容，按 field 79 选路写入模型目标（field 18）或 agent 目标（field 19）
+// EncodeCreateInteractionRequest 编码 CreateInteraction 后台任务请求数组
+// 按 ListModels field 79 选路写入模型目标（field 18）或 agent 目标（field 19），返回正文、WAA proof 偏移与绑定内容
 func EncodeCreateInteractionRequest(request GenerateRequest, model Model) ([]byte, int, []Content, error) {
 	defaults := modelGenerationDefaults(model)
 	route := interactionRouting(model, defaults, ChannelPlayground)
@@ -160,8 +206,33 @@ func EncodeCreateInteractionRequest(request GenerateRequest, model Model) ([]byt
 	return encodeInteractionRequest(request, model, defaults, route)
 }
 
-// encodeInteractionRequest 统一编码 CreateInteractionStream 与 CreateInteraction 请求：按 route.Target 选择模型（field 18）或 agent（field 19），按 route.Method 选择流式或后台信封
+// encodeInteractionRequest 统一编码 CreateInteractionStream 与 CreateInteraction 请求
+// 按 route.Target 写入模型（field 18）或 agent（field 19），按 route.Method 选择流式或后台任务信封
 func encodeInteractionRequest(request GenerateRequest, model Model, defaults GenerationDefaults, route InteractionRouting) ([]byte, int, []Content, error) {
+	wire, binding, err := buildInteractionRequestWire(request, model, defaults, route)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	body, proofAt, err := marshalWAAArray(wire, 5)
+	return body, proofAt, binding, err
+}
+
+func encodeInteractionRequestParts(request GenerateRequest, model Model, defaults GenerationDefaults, route InteractionRouting) ([]byte, int, [][]byte, int, []Content, error) {
+	wire, binding, err := buildInteractionRequestWire(request, model, defaults, route)
+	if err != nil {
+		return nil, 0, nil, -1, nil, err
+	}
+	if hasLargeRawBase64(request.Contents) {
+		parts, proofPart, err := marshalWAAArrayParts(wire, 5)
+		return nil, 0, parts, proofPart, binding, err
+	}
+	body, proofAt, err := marshalWAAArray(wire, 5)
+	return body, proofAt, nil, -1, binding, err
+}
+
+// buildInteractionRequestWire 构造外层信封 [streamFlag, 1, taskFlag, interaction, waaProof, 1]
+// 流式模式 field 1=1 且 field 3=nil，后台任务模式 field 1=nil 且 field 3=1；field 5（idx 4）留空供填入 WAA proof
+func buildInteractionRequestWire(request GenerateRequest, model Model, defaults GenerationDefaults, route InteractionRouting) ([]any, []Content, error) {
 	streamFlag, taskFlag := any(nil), any(int64(1))
 	if route.IsStream() {
 		streamFlag, taskFlag = int64(1), nil
@@ -169,20 +240,25 @@ func encodeInteractionRequest(request GenerateRequest, model Model, defaults Gen
 	if route.IsAgent() {
 		interaction, binding, err := encodeAgentInteraction(request, model)
 		if err != nil {
-			return nil, 0, nil, err
+			return nil, nil, err
 		}
-		body, proofAt, _ := marshalWAAArray([]any{streamFlag, int64(1), taskFlag, interaction, nil, int64(1)}, 5)
-		return body, proofAt, binding, nil
+		return []any{streamFlag, int64(1), taskFlag, interaction, nil, int64(1)}, binding, nil
 	}
 	interaction, binding, err := encodeModelInteraction(request, model, defaults)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, nil, err
 	}
-	body, proofAt, _ := marshalWAAArray([]any{streamFlag, int64(1), taskFlag, interaction, nil, int64(1)}, 5)
-	return body, proofAt, binding, nil
+	// 官网音乐页的外层 field 2 为空
+	second := any(int64(1))
+	if model.Capabilities["music_route"] {
+		second = nil
+	}
+	return []any{streamFlag, second, taskFlag, interaction, nil, int64(1)}, binding, nil
 }
 
-// encodeModelInteraction 编码 field 79 kind == 2 模型目标的 Interaction 正文（写入 field 18，保留多轮历史；文本响应格式与视频输出聊天模型的视频格式写入 field 54，仅视频输出聊天模型写入 config[24]）
+// encodeModelInteraction 编码 ListModels field 79 kind == 2 模型目标的 Interaction 正文
+// 模型目标写入 field 18（idx 17）并保留多轮历史，响应格式写入 field 54/55，视频聊天模型另写 config field 25（idx 24）
+// 依据见 docs/protocol.md「6. 函数、Google 工具、Drive 与媒体」
 func encodeModelInteraction(request GenerateRequest, model Model, defaults GenerationDefaults) ([]any, []Content, error) {
 	if request.AgentConfig != nil {
 		return nil, nil, fmt.Errorf("模型 %s 不接受 agent_config", request.Model)
@@ -191,9 +267,13 @@ func encodeModelInteraction(request GenerateRequest, model Model, defaults Gener
 	var priorCallNames map[string]string
 	continued := request.PreviousInteractionID != ""
 	if continued {
-		// 续接上游 interaction 时与官网 oLb 一样只发送最后一个模型轮之后的新输入与工具结果，保留前序调用名供结果补齐
+		// 续接上游 interaction 时只发送最后一个模型轮之后的新输入与工具结果，保留前序调用名供结果补齐
 		priorCallNames = functionCallNames(request.Contents)
 		contents = AgentInput(request.Contents, true)
+	}
+	system := request.System
+	if model.Capabilities["music_route"] {
+		contents, system = promptWithSystem(contents, system), nil
 	}
 	nativeTools := model.Capabilities["function_declarations"]
 	steps, binding, hasModelTurn, err := encodeInteractionSteps(contents, nativeTools, continued, priorCallNames)
@@ -226,7 +306,7 @@ func encodeModelInteraction(request GenerateRequest, model Model, defaults Gener
 			return nil, nil, err
 		}
 	}
-	// GenerationConfig (JZa)：按官网 sLb/NMb 门控温度、topP、seed、思考档位、思考摘要、输出上限、图像与视频任务
+	// GenerationConfig：按能力码写入 idx 0 温度、1 topP、2 seed、5 思考档位、6 思考摘要、7 输出上限、12 图像、24 视频任务
 	config := make([]any, 25)
 	if model.Capabilities["capability_code_62"] {
 		if temperature := cmp.Or(request.Config.Temperature, defaults.Temperature); temperature != nil {
@@ -273,10 +353,10 @@ func encodeModelInteraction(request GenerateRequest, model Model, defaults Gener
 			resolution = defaults.DefaultImageSize
 		}
 	}
-	// ImageConfig：宽高比、分辨率与任务（放大为 1，官网 Tbi）
+	// ImageConfig：宽高比、分辨率与任务（upscale=1、svg_layering=2）
 	imageConfig := []any{emptyNil(aspect), emptyNil(resolution), nil, nil, nil}
-	if image.Task == "upscale" {
-		imageConfig[4] = int64(1)
+	if taskCode, ok := imageTasks[image.Task]; ok {
+		imageConfig[4] = taskCode
 	}
 	if imageConfig = trimWireNil(imageConfig); len(imageConfig) > 0 {
 		config[12] = imageConfig
@@ -289,7 +369,6 @@ func encodeModelInteraction(request GenerateRequest, model Model, defaults Gener
 	}
 	config = trimWireNil(config)
 
-	system := request.System
 	responseMIME := strings.TrimSpace(request.Config.ResponseMIMEType)
 	var textFormat []any
 	if schema := request.Config.responseSchema(); len(schema) > 0 {
@@ -329,8 +408,8 @@ func encodeModelInteraction(request GenerateRequest, model Model, defaults Gener
 		}
 	}
 	var modalities []int64
-	if len(request.Config.ResponseModalities) > 0 {
-		modalities, err = encodeResponseModalities(request.Config.ResponseModalities)
+	if len(request.Config.ResponseModalities) > 0 || model.Capabilities["music_route"] {
+		modalities, err = encodeResponseModalities(EffectiveResponseModalities(request.Config.ResponseModalities, model))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -355,7 +434,7 @@ func encodeModelInteraction(request GenerateRequest, model Model, defaults Gener
 	}
 	interaction[17] = target
 	interaction[26] = []any{steps}
-	// field 54 ResponseFormatList：文本格式写入 field 2 (TextResponseFormat)，视频输出聊天模型（_.rl）非编辑任务写入 field 4 (VideoResponseFormat)
+	// field 54 (ResponseFormatList)：文本格式写 field 2，视频输出聊天模型非编辑任务写 field 4
 	var formats []any
 	if len(textFormat) > 0 {
 		formats = append(formats, []any{nil, textFormat})
@@ -363,9 +442,20 @@ func encodeModelInteraction(request GenerateRequest, model Model, defaults Gener
 	if isVideo && task != interactionVideoTasks["edit"] && interactionVideoFormatNonEmpty(video) {
 		formats = append(formats, []any{nil, nil, nil, video})
 	}
-	// 图片背景按官网 fLa 写入 ImageResponseFormat field 6；只有这一种格式时为 field 55 的单个 ResponseFormat，另有其他格式时并入 field 54 的列表（官网 eLa）
-	if background, ok := imageBackgrounds[image.Background]; ok && defaults.ImageBackground && !isVideo {
-		format := []any{nil, nil, []any{nil, nil, nil, nil, nil, background}}
+	// ImageResponseFormat：field 1 为 MIME（1=JPEG、2=PNG），field 6 为背景枚举
+	// 仅有图片格式时置于 field 55（idx 54），另有其他格式时并入 field 54（idx 53）列表
+	imageFormat := make([]any, 6)
+	switch image.OutputMIME {
+	case "image/jpeg":
+		imageFormat[0] = int64(1)
+	case "image/png":
+		imageFormat[0] = int64(2)
+	}
+	if background, ok := imageBackgrounds[image.Background]; ok && defaults.ImageBackground {
+		imageFormat[5] = background
+	}
+	if imageFormat = trimWireNil(imageFormat); len(imageFormat) > 0 && !isVideo {
+		format := []any{nil, nil, imageFormat}
 		if len(formats) == 0 {
 			interaction[54] = format
 		} else {
@@ -378,7 +468,25 @@ func encodeModelInteraction(request GenerateRequest, model Model, defaults Gener
 	return trimWireNil(interaction), binding, nil
 }
 
-// interactionTextMIMEType 把文本响应 MIME 映射为 TextResponseFormat.mimeType 枚举（1=APPLICATION_JSON、2=TEXT_PLAIN）
+// promptWithSystem 把系统指令文本写在第一个用户轮的开头，供不接受系统指令的音乐模型使用
+func promptWithSystem(contents []Content, system []string) []Content {
+	text := strings.TrimSpace(SystemText(system))
+	index := slices.IndexFunc(contents, func(content Content) bool { return content.Role == RoleUser })
+	if text == "" || index < 0 {
+		return contents
+	}
+	contents = slices.Clone(contents)
+	parts := slices.Clone(contents[index].Parts)
+	if first := slices.IndexFunc(parts, func(part Part) bool { return part.Text != "" && !part.Thought }); first >= 0 {
+		parts[first].Text = text + "\n\n" + parts[first].Text
+	} else {
+		parts = append([]Part{{Text: text}}, parts...)
+	}
+	contents[index].Parts = parts
+	return contents
+}
+
+// interactionTextMIMEType 将文本响应 MIME 映射为 TextResponseFormat.mimeType 枚举（1 JSON、2 纯文本）
 func interactionTextMIMEType(mime string) int64 {
 	switch strings.ToLower(strings.TrimSpace(mime)) {
 	case "application/json":
@@ -399,7 +507,8 @@ func normalizeInteractionSchema(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(validationSchema(decodeSchemaValue(cleaned)))
 }
 
-// encodeAgentInteraction 编码 field 79 kind == 1 agent 目标的 Interaction 正文（写入 field 19）
+// encodeAgentInteraction 编码 ListModels field 79 kind == 1 agent 目标的 Interaction 正文（写入 field 19）
+// 依据见 docs/protocol.md「6. 函数、Google 工具、Drive 与媒体」
 func encodeAgentInteraction(request GenerateRequest, model Model) ([]any, []Content, error) {
 	agent := strings.TrimPrefix(strings.TrimSpace(request.Model), "models/")
 	// kind 是该 agent 的 agent_config 类型：带默认模型的 agent 为 antigravity，其余为 deep-research
@@ -457,7 +566,6 @@ func encodeAgentInteraction(request GenerateRequest, model Model) ([]any, []Cont
 	return interaction, binding, nil
 }
 
-// interactionVideoFormatNonEmpty 判断视频输出格式数组中是否至少有一项非空参数
 func interactionVideoFormatNonEmpty(format []any) bool {
 	for _, item := range format {
 		if item != nil {
@@ -467,7 +575,8 @@ func interactionVideoFormatNonEmpty(format []any) bool {
 	return false
 }
 
-// interactionVideoFormat 编码视频输出格式并返回任务枚举：宽高比与分辨率取最接近的上游取值，未设置分辨率时取模型默认分辨率
+// interactionVideoFormat 编码 VideoResponseFormat（idx 3 宽高比、4 时长秒数、5 分辨率）并返回任务枚举
+// 宽高比与分辨率取最接近的上游枚举，未设置分辨率时取模型默认分辨率
 func interactionVideoFormat(config *VideoConfig, resolution string) ([]any, int64, error) {
 	format := []any{nil, nil, nil, nil, nil, nil}
 	if value, ok := interactionVideoResolutions[resolution]; ok {
@@ -519,7 +628,8 @@ func functionCallNames(contents []Content) map[string]string {
 	return names
 }
 
-// encodeInteractionSteps 把规范消息编码为 Interaction input steps（field 1 user、field 2 model、nativeTools 时支持 field 4 tool_call 与 field 5 tool_result），并返回参与 WAA 绑定的内容
+// encodeInteractionSteps 将规范消息编码为 Interaction input steps，并返回参与 WAA 绑定的内容
+// field 1 为 user、field 2 为 model，nativeTools 为真时支持 field 4 tool_call 与 field 5 tool_result
 func encodeInteractionSteps(contents []Content, nativeTools bool, continued bool, priorCallNames map[string]string) ([]any, []Content, bool, error) {
 	if !nativeTools {
 		var err error
@@ -605,7 +715,7 @@ func encodeInteractionSteps(contents []Content, nativeTools bool, continued bool
 				return nil, nil, false, fmt.Errorf("Interaction 模型的 contents[%d] 不接受服务端工具步骤 %s", index, step.Type)
 			case nativeTools && part.FunctionCall != nil:
 				flushText()
-				// 函数调用历史之前写出思考步骤签名（Ww field 3 MZa field 1），本轮第一个调用没有签名时写跳过校验的占位签名
+				// 函数调用历史前写出思考步骤签名（step field 3 -> field 1），本轮首个调用无签名时写占位签名
 				sig := cmp.Or(part.ThoughtSignature, part.FunctionCall.ThoughtSignature, signature)
 				signature = ""
 				if sig == "" && !signed {
@@ -628,7 +738,8 @@ func encodeInteractionSteps(contents []Content, nativeTools bool, continued bool
 				wire = append(wire, step)
 				hasModelTurn = true
 			case nativeTools && part.FunctionResult != nil:
-				// 按 linkFunctionResults 规则关联待完成调用：先按 ID、再按唯一待完成调用、最后按名称；无对应调用时改写为文本转录（续接上游 interaction 且有函数名时保留为工具结果步骤）
+				// 按 ID、唯一待完成调用、函数名依次匹配待完成调用
+				// 无匹配时改写为文本转录，续接上游 interaction 且带函数名时保留为工具结果步骤
 				id, name := part.FunctionResult.ID, part.FunctionResult.Name
 				match := slices.IndexFunc(pendingCalls, func(call pendingCall) bool {
 					return id != "" && call.id == id
@@ -697,7 +808,7 @@ func encodeInteractionSteps(contents []Content, nativeTools bool, continued bool
 				flushText()
 				wire = append(wire, encodeInteractionServerToolResponse(part.ToolResponse))
 			case part.ExecutableCode != nil || part.CodeExecutionResult != nil || part.ToolCall != nil || part.ToolResponse != nil:
-				// 官网现场确认不了写法的服务端工具步骤与不接受原生工具的模型的代码执行转录为文本
+				// 其余服务端工具步骤与非原生工具模型的代码执行转录为文本
 				transcript, err := ToolPartTranscript(part)
 				if err != nil {
 					return nil, nil, false, fmt.Errorf("Interaction 模型的 contents[%d]: %w", index, err)
@@ -719,12 +830,28 @@ func encodeInteractionSteps(contents []Content, nativeTools bool, continued bool
 					appendTextPart(false, file)
 				}
 			case part.InlineData != nil:
+				// 模型轮的 SVG 分层输出附带 PNG 预览图，跳过不编码的 SVG
+				if model && strings.EqualFold(part.InlineData.MIME, "image/svg+xml") {
+					continue
+				}
 				code, ok := interactionImageCode(part.InlineData.MIME)
+				if !ok && model && strings.HasPrefix(strings.ToLower(part.InlineData.MIME), "audio/") {
+					// 模型轮的音频与官网多轮一样先写思考签名步骤，再以 Content field 3 内联回放，值为 MIME 枚举、Base64 数据与 field 7 的 MIME
+					flushText()
+					if sig := cmp.Or(part.ThoughtSignature, signature); sig != "" {
+						wire = append(wire, []any{nil, nil, []any{sig}})
+						signature = ""
+					}
+					_, audioCode, _ := interactionMediaCode(part.InlineData.MIME)
+					appendTextPart(true, []any{nil, nil, []any{audioCode, BlobBase64JSON{blob: part.InlineData}, nil, nil, nil, nil, part.InlineData.MIME}})
+					bindingParts = append(bindingParts, Part{InlineData: part.InlineData})
+					continue
+				}
 				if !ok {
 					return nil, nil, false, fmt.Errorf("Interaction 模型的 contents[%d] 内联附件只接受图片，收到 %s", index, part.InlineData.MIME)
 				}
 				// 内联图片位于 Content field 2，值为 MIME 枚举与 Base64 数据，与官网一样以 Base64 参与 binding
-				media := []any{nil, []any{code, base64.StdEncoding.EncodeToString(part.InlineData.Data)}}
+				media := []any{nil, []any{code, BlobBase64JSON{blob: part.InlineData}}}
 				if model {
 					carried = append(carried, media)
 					carriedBinding = append(carriedBinding, Part{InlineData: part.InlineData})
@@ -747,7 +874,7 @@ func encodeInteractionSteps(contents []Content, nativeTools bool, continued bool
 	return wire, binding, hasModelTurn, nil
 }
 
-// encodeInteractionFunctionCall 按官网 $qb 编码函数调用为 Ww field 4 (_.a_a field 3)
+// encodeInteractionFunctionCall 将函数调用编码为 step field 4（idx 3）-> field 3（idx 2）
 func encodeInteractionFunctionCall(call *FunctionCall, id string) ([]any, error) {
 	args := map[string]any{}
 	if trimmed := strings.TrimSpace(string(call.Arguments)); trimmed != "" {
@@ -759,7 +886,8 @@ func encodeInteractionFunctionCall(call *FunctionCall, id string) ([]any, error)
 	return []any{nil, nil, nil, []any{id, nil, fn}}, nil
 }
 
-// encodeInteractionFunctionResult 按官网 $qb 编码函数结果为 Ww field 5 (_.Pw field 3 _.Gw)
+// encodeInteractionFunctionResult 将函数结果编码为 step field 5（idx 4）-> field 3（idx 2）
+// 结果体 idx 1 为函数名，JSON 对象写入 idx 9（Struct），其余字符串写入 idx 11
 func encodeInteractionFunctionResult(result *FunctionResult, id string, name string) ([]any, error) {
 	if name != "" {
 		name = wireFunctionName(name)
@@ -789,7 +917,7 @@ func encodeInteractionFunctionResult(result *FunctionResult, id string, name str
 	return []any{nil, nil, nil, nil, []any{id, nil, trimWireNil(gw)}}, nil
 }
 
-// encodeInteractionExecutableCode 按官网 $qb 编码代码执行为 Ww field 4 (_.a_a field 4)
+// encodeInteractionExecutableCode 将代码执行编码为 step field 4（idx 3）-> field 4（idx 3）
 func encodeInteractionExecutableCode(code *ExecutableCode, id string) []any {
 	lang := int64(0)
 	if strings.EqualFold(code.Language, "python") {
@@ -798,7 +926,7 @@ func encodeInteractionExecutableCode(code *ExecutableCode, id string) []any {
 	return []any{nil, nil, nil, []any{id, nil, nil, []any{[]any{lang, code.Code}}}}
 }
 
-// encodeInteractionCodeResult 按官网 $qb 编码代码执行结果为 Ww field 5 (_.Pw field 4)
+// encodeInteractionCodeResult 将代码执行结果编码为 step field 5（idx 4）-> field 4（idx 3）
 func encodeInteractionCodeResult(result *CodeExecutionResult, id string) []any {
 	var isError any
 	if result.Outcome != "" && result.Outcome != "OUTCOME_OK" {
@@ -807,7 +935,7 @@ func encodeInteractionCodeResult(result *CodeExecutionResult, id string) []any {
 	return []any{nil, nil, nil, nil, []any{id, nil, nil, trimWireNil([]any{result.Output, isError})}}
 }
 
-// encodeInteractionServerToolCall 按官网 $qb 编码 Google Search 服务端工具调用步骤
+// encodeInteractionServerToolCall 将 Google Search 服务端工具调用编码为 step field 4 -> field 7
 func encodeInteractionServerToolCall(step *ServerToolStep) []any {
 	var data struct {
 		Queries []string `json:"queries"`
@@ -820,7 +948,7 @@ func encodeInteractionServerToolCall(step *ServerToolStep) []any {
 	return []any{nil, nil, nil, []any{step.ID, nil, nil, nil, nil, nil, []any{[]any{queries}}}}
 }
 
-// encodeInteractionServerToolResponse 按官网 $qb 编码 Google Search 服务端工具结果步骤
+// encodeInteractionServerToolResponse 将 Google Search 服务端工具结果编码为 step field 5 -> field 6
 func encodeInteractionServerToolResponse(step *ServerToolStep) []any {
 	var data struct {
 		SearchSuggestions string `json:"search_suggestions"`
@@ -887,12 +1015,14 @@ func (c *Client) generateInteraction(ctx context.Context, request GenerateReques
 		reason = "该模型使用 CreateInteractionStream，收集完成后返回"
 	}
 	reportUpstreamMode(ctx, "CreateInteractionStream", "stream", 0, reason)
-	body, proofAt, binding, err := encodeInteractionRequest(request, entry.model, entry.defaults, route)
+	body, proofAt, bodyParts, proofPart, binding, err := encodeInteractionRequestParts(request, entry.model, entry.defaults, route)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
 	rpc := newRPCRequest("CreateInteractionStream", request.AccountID, request.ID, body, true)
 	rpc.ProofAt = proofAt
+	rpc.BodyParts = bodyParts
+	rpc.ProofPart = proofPart
 	c.applyBenefitTier(rpc.Method, request.AccountID, rpc.Header)
 	bindingRequest := request
 	bindingRequest.Contents = binding
@@ -915,7 +1045,8 @@ type interactionTask struct {
 	cancel  func()
 }
 
-// interactionEvents 解码 Interaction 流并映射为规范事件；task 为后台 agent 任务时结束事件带上 interaction ID 与账户，流在读到最终 interaction 之前因调用方取消而结束时取消任务
+// interactionEvents 解码 Interaction 流并映射为规范事件
+// 后台 agent 任务在终态附带 interaction ID 与账户；终态前取消或出错时调用 task.cancel
 func (c *Client) interactionEvents(ctx context.Context, request GenerateRequest, entry modelEntry, method string, response *RPCResponse, task *interactionTask, apiKey string, restoring bool) (<-chan Event, error) {
 	matcher := newStopSequenceMatcher(request.Config.StopSequences)
 	var stopTokenCount <-chan tokenCountResult
@@ -932,12 +1063,12 @@ func (c *Client) interactionEvents(ctx context.Context, request GenerateRequest,
 			_ = response.Body.Close()
 		})
 		defer stopClose()
-		committed := false
+		delivered := false
 		var held []Event
 		var turn modelTurn
 		writeEvent := func(event Event) error {
-			if !committed {
-				committed = true
+			if !delivered {
+				delivered = true
 				ready <- nil
 			}
 			event.ProviderModel = entry.model.ID
@@ -977,7 +1108,7 @@ func (c *Client) interactionEvents(ctx context.Context, request GenerateRequest,
 				}
 				event.Kind, event.Text = EventThoughtSignature, ""
 			}
-			if !committed && event.Kind == EventThoughtSignature {
+			if !delivered && event.Kind == EventThoughtSignature {
 				held = append(held, event)
 				return nil
 			}
@@ -1022,7 +1153,8 @@ func (c *Client) interactionEvents(ctx context.Context, request GenerateRequest,
 		emit = restoreFunctionNames(request.Tools.Functions, emit)
 		var err error
 		defer func() {
-			if !finished && task != nil && (ctx.Err() != nil || err != nil) {
+			_, terminal := unwrapInteractionTerminalError(err)
+			if !finished && !terminal && task != nil && (ctx.Err() != nil || err != nil) {
 				task.cancel()
 			}
 		}()
@@ -1030,6 +1162,9 @@ func (c *Client) interactionEvents(ctx context.Context, request GenerateRequest,
 		response.finish(err)
 		if errors.Is(err, errStopSequenceMatched) {
 			_ = response.Body.Close()
+			if !finished && task != nil {
+				task.cancel()
+			}
 			if len(held) > 0 {
 				_ = releaseHeld()
 			}
@@ -1042,16 +1177,17 @@ func (c *Client) interactionEvents(ctx context.Context, request GenerateRequest,
 			c.turns.store(apiKey, request.turnChain.tip, turn)
 		}
 		if err == nil || ctx.Err() != nil {
-			if !committed {
+			if !delivered {
 				ready <- ctx.Err()
 			}
 			return
 		}
-		if !committed {
+		if !delivered {
 			ready <- err
 			return
 		}
-		_ = writeEvent(Event{Kind: EventError, Err: err})
+		unwrapped, _ := unwrapInteractionTerminalError(err)
+		_ = writeEvent(Event{Kind: EventError, Err: unwrapped})
 	}()
 	select {
 	case err := <-ready:
@@ -1109,6 +1245,7 @@ func (d *interactionStreamDecoder) step(index int64) *interactionStepState {
 }
 
 // DecodeInteractionStream 按网络顺序解码 CreateInteractionStream 或 GetInteractionStream 的事件与流尾状态
+// 事件结构与终态映射依据见 docs/protocol.md「6. 函数、Google 工具、Drive 与媒体」
 func DecodeInteractionStream(method string, source io.Reader, emit func(Event) error) error {
 	reader := &streamReadRecorder{source: source}
 	decoder := json.NewDecoder(newSparseJSONReader(reader))
@@ -1156,13 +1293,34 @@ func DecodeInteractionStream(method string, source io.Reader, emit func(Event) e
 	}
 	if len(trailing) > 0 {
 		if err := trailerError(method, trailing[0]); err != nil {
-			return err
+			return interactionContentPolicyError(err)
 		}
 	}
 	if !finished {
 		return &ProtocolEvidenceError{Method: method, Path: "$", Detail: "流结束前没有最终 interaction"}
 	}
 	return nil
+}
+
+// interactionContentPolicyError 将流尾以 INVALID_ARGUMENT 返回的内容策略拦截转为 ContentPolicyError
+// 上层协议将该错误映射为 5xx，由客户端按策略重试
+func interactionContentPolicyError(err error) error {
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.StatusCode != http.StatusBadRequest {
+		return err
+	}
+	lower := strings.ToLower(rpcErr.Message)
+	if !strings.Contains(lower, "blocked due to") {
+		return err
+	}
+	reason := "image_prohibited_content"
+	switch {
+	case strings.Contains(lower, "recitation") || strings.Contains(lower, "copyright"):
+		reason = "image_recitation"
+	case strings.Contains(lower, "safety"):
+		reason = "image_safety"
+	}
+	return &ContentPolicyError{Reason: reason, Message: rpcErr.Message}
 }
 
 // decodeEvent 解码单个流事件（step_start、content_delta、step_end 与最终 interaction），返回是否为最终 interaction
@@ -1216,9 +1374,9 @@ func (d *interactionStreamDecoder) decodeEvent(raw json.RawMessage, emit func(Ev
 		if message == "" {
 			message = "interaction failed"
 		}
-		return false, &RPCError{Method: d.method, StatusCode: http.StatusBadGateway, Message: message}
+		return false, &interactionTerminalError{err: &RPCError{Method: d.method, StatusCode: http.StatusBadGateway, Message: message}}
 	case 5:
-		return false, &RPCError{Method: d.method, StatusCode: http.StatusBadGateway, Message: "interaction cancelled"}
+		return false, &interactionTerminalError{err: &RPCError{Method: d.method, StatusCode: http.StatusBadGateway, Message: "interaction cancelled"}}
 	default:
 		return false, &ProtocolEvidenceError{Method: d.method, Path: "$event[19][0][1]", Detail: fmt.Sprintf("未识别的最终状态 %d", status), Raw: cloneRaw(raw)}
 	}
@@ -1243,7 +1401,7 @@ func (d *interactionStreamDecoder) decodeEvent(raw json.RawMessage, emit func(Ev
 	return true, emit(Event{Kind: EventFinish, FinishReason: finishReason, EnvironmentID: environmentID})
 }
 
-// decodeInteractionErrors 提取 interaction field 28 (_.ex) 中的错误码与消息
+// decodeInteractionErrors 提取 interaction field 28（idx 27）中的错误码与消息
 func decodeInteractionErrors(raw json.RawMessage) string {
 	if isJSONNull(raw) {
 		return ""
@@ -1272,7 +1430,7 @@ func decodeInteractionErrors(raw json.RawMessage) string {
 	return strings.Join(messages, "; ")
 }
 
-// decodeStepStart 解码 event[9] (_.C1a) 步骤开始：记录步骤类型与工具调用/结果初始信息
+// decodeStepStart 解码 event field 10（idx 9）步骤开始事件，记录步骤类型与工具初始信息
 func (d *interactionStreamDecoder) decodeStepStart(raw json.RawMessage, evidence json.RawMessage, emit func(Event) error) error {
 	fields, err := rawArray(raw, "$step_start", evidence)
 	if err != nil {
@@ -1316,7 +1474,7 @@ func (d *interactionStreamDecoder) decodeStepStart(raw json.RawMessage, evidence
 	return nil
 }
 
-// decodeToolCallStep 解析 step_start 中 Ww field 4 (_.a_a) 工具调用元信息与初始参数
+// decodeToolCallStep 解析 step_start 中 step field 4（idx 3）的工具调用元信息与初始参数
 func (d *interactionStreamDecoder) decodeToolCallStep(state *interactionStepState, raw json.RawMessage, evidence json.RawMessage) error {
 	call, err := rawArray(raw, "$tool_call", evidence)
 	if err != nil {
@@ -1328,7 +1486,7 @@ func (d *interactionStreamDecoder) decodeToolCallStep(state *interactionStepStat
 	}
 	switch {
 	case !isJSONNull(rawAt(call, 2)):
-		// field 3 (UZa): 函数调用 [name, Struct(args)]
+		// field 3：函数调用 [name, Struct(args)]
 		state.toolType = "function"
 		fn, err := rawArray(call[2], "$tool_call[2]", evidence)
 		if err != nil {
@@ -1344,7 +1502,7 @@ func (d *interactionStreamDecoder) decodeToolCallStep(state *interactionStepStat
 			}
 		}
 	case !isJSONNull(rawAt(call, 3)):
-		// field 4 (_.RZa): 代码执行 [[lang, code]]
+		// field 4：代码执行 [[lang, code]]
 		state.toolType = "code_execution"
 		wrapper, err := rawArray(call[3], "$tool_call[3]", evidence)
 		if err == nil && !isJSONNull(rawAt(wrapper, 0)) {
@@ -1359,7 +1517,7 @@ func (d *interactionStreamDecoder) decodeToolCallStep(state *interactionStepStat
 	case !isJSONNull(rawAt(call, 4)):
 		state.toolType = "url_context"
 	case !isJSONNull(rawAt(call, 5)):
-		// field 6 (ZZa): MCP 工具调用 [name, Struct(args)]
+		// field 6：MCP 工具调用 [name, Struct(args)]
 		state.toolType = "mcp"
 		if mcp, err := rawArray(call[5], "$tool_call[5]", evidence); err == nil {
 			state.funcName, _ = optionalStringField(mcp, 0, "$tool_call[5]", evidence)
@@ -1370,12 +1528,17 @@ func (d *interactionStreamDecoder) decodeToolCallStep(state *interactionStepStat
 			}
 		}
 	case !isJSONNull(rawAt(call, 6)):
-		// field 7 (_.YZa): Google 搜索 [[queries]]
+		// field 7：Google 搜索 [[queries], searchType(2=image)]
 		state.toolType = "google_search"
-		if wrapper, err := rawArray(call[6], "$tool_call[6]", evidence); err == nil && !isJSONNull(rawAt(wrapper, 0)) {
-			if inner, err := rawArray(wrapper[0], "$tool_call[6][0]", evidence); err == nil {
-				if queries, err := stringSliceField(inner, 0, "$tool_call[6][0]", evidence); err == nil {
-					state.queries = append(state.queries, queries...)
+		if wrapper, err := rawArray(call[6], "$tool_call[6]", evidence); err == nil {
+			if searchType, _ := optionalIntField(wrapper, 1, "$tool_call[6]", evidence); searchType == 2 {
+				state.toolType = "image_search"
+			}
+			if !isJSONNull(rawAt(wrapper, 0)) {
+				if inner, err := rawArray(wrapper[0], "$tool_call[6][0]", evidence); err == nil {
+					if queries, err := stringSliceField(inner, 0, "$tool_call[6][0]", evidence); err == nil {
+						state.queries = append(state.queries, queries...)
+					}
 				}
 			}
 		}
@@ -1387,7 +1550,7 @@ func (d *interactionStreamDecoder) decodeToolCallStep(state *interactionStepStat
 	return nil
 }
 
-// decodeToolResultStep 解析 step_start 中 Ww field 5 (_.Pw) 工具结果
+// decodeToolResultStep 解析 step_start 中 step field 5（idx 4）的工具结果
 func (d *interactionStreamDecoder) decodeToolResultStep(state *interactionStepState, raw json.RawMessage, evidence json.RawMessage, emit func(Event) error) error {
 	result, err := rawArray(raw, "$tool_result", evidence)
 	if err != nil {
@@ -1403,20 +1566,20 @@ func (d *interactionStreamDecoder) decodeToolResultStep(state *interactionStepSt
 	}
 	switch {
 	case !isJSONNull(rawAt(result, 3)):
-		// field 4 (_.c_a): 代码执行结果 [output, isError]
+		// field 4：代码执行结果 [output, isError]
 		return d.emitCodeExecutionResult(state.callID, result[3], evidence, emit)
 	case !isJSONNull(rawAt(result, 4)):
-		// field 5 (l_a): URL 上下文结果 [[[url, status]...], isError]
+		// field 5：URL 上下文结果 [[[url, status]...], isError]
 		if fields, err := rawArray(result[4], "$tool_result[4]", evidence); err == nil {
 			return d.emitURLContextResult(state.callID, rawAt(fields, 0), evidence, emit)
 		}
 	case !isJSONNull(rawAt(result, 5)):
-		// field 6 (j_a): Google 搜索结果 [[[..., search_suggestions(4)]...], isError]
+		// field 6：Google 搜索结果 [[[..., search_suggestions(idx 4)]...], isError]
 		if fields, err := rawArray(result[5], "$tool_result[5]", evidence); err == nil {
-			return d.emitSearchResult(state.callID, rawAt(fields, 0), 4, evidence, emit)
+			return d.emitSearchResult(state.callID, interactionSearchToolType(state.toolType), rawAt(fields, 0), 4, evidence, emit)
 		}
 	case !isJSONNull(rawAt(result, 6)):
-		// field 7 (_.k_a): MCP 结果 [name, nil, struct(2), str(3)]
+		// field 7：MCP 结果 [name, nil, struct(idx 2), str(idx 3)]
 		if fields, err := rawArray(result[6], "$tool_result[6]", evidence); err == nil {
 			name, _ := optionalStringField(fields, 0, "$tool_result[6]", evidence)
 			data := decodeToolPayload(rawAt(fields, 2), rawAt(fields, 3), evidence)
@@ -1426,7 +1589,7 @@ func (d *interactionStreamDecoder) decodeToolResultStep(state *interactionStepSt
 	return nil
 }
 
-// decodeStepEnd 处理 event[11] (_.oy) 步骤结束：把缓冲的客户端函数调用或服务端工具调用提交为规范事件
+// decodeStepEnd 处理 event field 12（idx 11）步骤结束，提交缓冲的函数或服务端工具调用
 func (d *interactionStreamDecoder) decodeStepEnd(raw json.RawMessage, evidence json.RawMessage, emit func(Event) error) error {
 	fields, err := rawArray(raw, "$step_end", evidence)
 	if err != nil {
@@ -1464,16 +1627,23 @@ func (d *interactionStreamDecoder) decodeStepEnd(raw json.RawMessage, evidence j
 			lang = "PYTHON"
 		}
 		return emit(Event{Kind: EventExecutableCode, ExecutableCode: &ExecutableCode{ID: state.callID, Language: lang, Code: state.codeText.String()}})
-	case "google_search":
+	case "google_search", "image_search":
 		if err := d.flushSignature(emit); err != nil {
 			return err
 		}
 		payload, _ := json.Marshal(map[string]any{"queries": state.queries})
-		if err := emit(Event{Kind: EventServerToolCall, ToolCall: &ServerToolStep{ID: state.callID, Type: "GOOGLE_SEARCH_WEB", Data: payload}}); err != nil {
+		toolType := interactionSearchToolType(state.toolType)
+		if err := emit(Event{Kind: EventServerToolCall, ToolCall: &ServerToolStep{ID: state.callID, Type: toolType, Data: payload}}); err != nil {
 			return err
 		}
 		if len(state.queries) > 0 {
-			return emit(Event{Kind: EventGrounding, Grounding: &GroundingMetadata{WebSearchQueries: slices.Clone(state.queries)}})
+			grounding := &GroundingMetadata{}
+			if state.toolType == "image_search" {
+				grounding.ImageSearchQueries = slices.Clone(state.queries)
+			} else {
+				grounding.WebSearchQueries = slices.Clone(state.queries)
+			}
+			return emit(Event{Kind: EventGrounding, Grounding: grounding})
 		}
 	case "url_context":
 		if err := d.flushSignature(emit); err != nil {
@@ -1503,7 +1673,8 @@ func (d *interactionStreamDecoder) decodeStepEnd(raw json.RawMessage, evidence j
 	return nil
 }
 
-// decodeDelta 解码 content delta：field 1 文本、field 2-5 媒体、field 6 思考摘要、field 7 思考签名、field 10 引用、field 11-14 工具增量
+// decodeDelta 解码 event field 11（idx 10）的 content delta
+// field 1 文本、2-5 媒体、6 思考摘要、7 思考签名、10 引用、11-14 工具增量
 func (d *interactionStreamDecoder) decodeDelta(raw json.RawMessage, evidence json.RawMessage, emit func(Event) error) error {
 	delta, err := rawArray(raw, "$delta", evidence)
 	if err != nil || len(delta) < 2 {
@@ -1579,7 +1750,7 @@ func (d *interactionStreamDecoder) decodeDelta(raw json.RawMessage, evidence jso
 				return err
 			}
 		case 10:
-			// field 11 (_.u1a): 函数调用参数 JSON 字符串增量，field 2 (idx 1) 为片段
+			// field 11：函数调用参数 JSON 字符串增量，field 2（idx 1）为片段
 			fields, err := rawArray(value, "$delta[1][10]", evidence)
 			if err != nil {
 				return withMethod(err, d.method)
@@ -1590,17 +1761,17 @@ func (d *interactionStreamDecoder) decodeDelta(raw json.RawMessage, evidence jso
 				state.argsJSON.WriteString(fragment)
 			}
 		case 11:
-			// field 12 (_.v1a): 服务端工具调用增量（oneof 2..8）
+			// field 12：服务端工具调用增量（oneof field 2..8）
 			if err := d.decodeServerToolCallDelta(state, value, evidence); err != nil {
 				return err
 			}
 		case 12:
-			// field 13 (_.w1a): 服务端工具结果增量（oneof 2..8）
+			// field 13：服务端工具结果增量（oneof field 2..8）
 			if err := d.decodeServerToolResultDelta(state, value, evidence, emit); err != nil {
 				return err
 			}
 		case 13:
-			// field 14 (_.Yx): 工具结果增量 [name(0), isError(1), ..., str(4), struct(5)]
+			// field 14：通用工具结果增量 [name(0), isError(1), ..., str(4), struct(5)]
 			if err := d.decodeGenericToolResultDelta(state, value, evidence, emit); err != nil {
 				return err
 			}
@@ -1611,7 +1782,7 @@ func (d *interactionStreamDecoder) decodeDelta(raw json.RawMessage, evidence jso
 	return nil
 }
 
-// decodeServerToolCallDelta 解码 content delta field 12 (_.v1a) 的服务端工具调用参数增量
+// decodeServerToolCallDelta 解码 content delta field 12（idx 11）的服务端工具调用增量
 func (d *interactionStreamDecoder) decodeServerToolCallDelta(state *interactionStepState, raw json.RawMessage, evidence json.RawMessage) error {
 	fields, err := rawArray(raw, "$delta[1][11]", evidence)
 	if err != nil {
@@ -1619,7 +1790,7 @@ func (d *interactionStreamDecoder) decodeServerToolCallDelta(state *interactionS
 	}
 	switch {
 	case !isJSONNull(rawAt(fields, 1)):
-		// field 2 (_.Ox): [_.IAa = [lang(0), code(1)]]
+		// field 2：[[lang(0), code(1)]]
 		state.toolType = "code_execution"
 		if ox, err := rawArray(fields[1], "$delta[1][11][1]", evidence); err == nil && !isJSONNull(rawAt(ox, 0)) {
 			if ia, err := rawArray(ox[0], "$delta[1][11][1][0]", evidence); err == nil {
@@ -1634,14 +1805,21 @@ func (d *interactionStreamDecoder) decodeServerToolCallDelta(state *interactionS
 	case !isJSONNull(rawAt(fields, 2)):
 		state.toolType = "url_context"
 	case !isJSONNull(rawAt(fields, 3)):
-		// field 4 (_.Rx): [_.NAa = [queries(0)]]
-		state.toolType = "google_search"
-		if rx, err := rawArray(fields[3], "$delta[1][11][3]", evidence); err == nil && !isJSONNull(rawAt(rx, 0)) {
-			if na, err := rawArray(rx[0], "$delta[1][11][3][0]", evidence); err == nil {
-				if queries, err := stringSliceField(na, 0, "$delta[1][11][3][0]", evidence); err == nil {
-					for _, query := range queries {
-						if !slices.Contains(state.queries, query) {
-							state.queries = append(state.queries, query)
+		// field 4：[[queries(0)], searchType(2=image)]
+		if state.toolType == "" {
+			state.toolType = "google_search"
+		}
+		if rx, err := rawArray(fields[3], "$delta[1][11][3]", evidence); err == nil {
+			if searchType, _ := optionalIntField(rx, 1, "$delta[1][11][3]", evidence); searchType == 2 {
+				state.toolType = "image_search"
+			}
+			if !isJSONNull(rawAt(rx, 0)) {
+				if na, err := rawArray(rx[0], "$delta[1][11][3][0]", evidence); err == nil {
+					if queries, err := stringSliceField(na, 0, "$delta[1][11][3][0]", evidence); err == nil {
+						for _, query := range queries {
+							if !slices.Contains(state.queries, query) {
+								state.queries = append(state.queries, query)
+							}
 						}
 					}
 				}
@@ -1657,7 +1835,7 @@ func (d *interactionStreamDecoder) decodeServerToolCallDelta(state *interactionS
 	return nil
 }
 
-// decodeServerToolResultDelta 解码 content delta field 13 (_.w1a) 的服务端工具结果增量
+// decodeServerToolResultDelta 解码 content delta field 13（idx 12）的服务端工具结果增量
 func (d *interactionStreamDecoder) decodeServerToolResultDelta(state *interactionStepState, raw json.RawMessage, evidence json.RawMessage, emit func(Event) error) error {
 	fields, err := rawArray(raw, "$delta[1][12]", evidence)
 	if err != nil {
@@ -1665,20 +1843,20 @@ func (d *interactionStreamDecoder) decodeServerToolResultDelta(state *interactio
 	}
 	switch {
 	case !isJSONNull(rawAt(fields, 1)):
-		// field 2 (_.Wx): 代码执行结果 [output(0), isError(1)]
+		// field 2：代码执行结果 [output(0), isError(1)]
 		return d.emitCodeExecutionResult(state.callID, fields[1], evidence, emit)
 	case !isJSONNull(rawAt(fields, 2)):
-		// field 3 (j1a): URL 上下文结果 [nil, items(1), isError(2)]
+		// field 3：URL 上下文结果 [nil, items(1), isError(2)]
 		if j1a, err := rawArray(fields[2], "$delta[1][12][2]", evidence); err == nil {
 			return d.emitURLContextResult(state.callID, rawAt(j1a, 1), evidence, emit)
 		}
 	case !isJSONNull(rawAt(fields, 3)):
-		// field 4 (h1a): Google 搜索结果 [nil, items(1), isError(2)]，search_suggestions 位于 field 4 (idx 3)
+		// field 4：Google 搜索结果 [nil, items(1), isError(2)]，search_suggestions 在 idx 3
 		if h1a, err := rawArray(fields[3], "$delta[1][12][3]", evidence); err == nil {
-			return d.emitSearchResult(state.callID, rawAt(h1a, 1), 3, evidence, emit)
+			return d.emitSearchResult(state.callID, interactionSearchToolType(state.toolType), rawAt(h1a, 1), 3, evidence, emit)
 		}
 	case !isJSONNull(rawAt(fields, 4)):
-		// field 5 (_.i1a): MCP 工具结果 [name(0), isError(1), nil, nil, str(4), struct(5)]
+		// field 5：MCP 工具结果 [name(0), isError(1), nil, nil, str(4), struct(5)]
 		if i1a, err := rawArray(fields[4], "$delta[1][12][4]", evidence); err == nil {
 			name, _ := optionalStringField(i1a, 0, "$delta[1][12][4]", evidence)
 			data := decodeToolPayload(rawAt(i1a, 5), rawAt(i1a, 4), evidence)
@@ -1688,7 +1866,7 @@ func (d *interactionStreamDecoder) decodeServerToolResultDelta(state *interactio
 	return nil
 }
 
-// decodeGenericToolResultDelta 解码 content delta field 14 (_.Yx) 工具结果增量
+// decodeGenericToolResultDelta 解码 content delta field 14（idx 13）的通用工具结果增量
 func (d *interactionStreamDecoder) decodeGenericToolResultDelta(state *interactionStepState, raw json.RawMessage, evidence json.RawMessage, emit func(Event) error) error {
 	fields, err := rawArray(raw, "$delta[1][13]", evidence)
 	if err != nil {
@@ -1754,8 +1932,15 @@ func (d *interactionStreamDecoder) emitURLContextResult(callID string, itemsRaw 
 	return nil
 }
 
-// emitSearchResult 把 Google 搜索结果条目发为 EventServerToolResponse，含 search_suggestions 时附带 EventGrounding
-func (d *interactionStreamDecoder) emitSearchResult(callID string, itemsRaw json.RawMessage, suggestionIndex int, evidence json.RawMessage, emit func(Event) error) error {
+func interactionSearchToolType(toolType string) string {
+	if toolType == "image_search" {
+		return "GOOGLE_SEARCH_IMAGE"
+	}
+	return "GOOGLE_SEARCH_WEB"
+}
+
+// emitSearchResult 发送搜索结果 EventServerToolResponse，含来源或 search_suggestions 时附发 EventGrounding
+func (d *interactionStreamDecoder) emitSearchResult(callID string, toolType string, itemsRaw json.RawMessage, suggestionIndex int, evidence json.RawMessage, emit func(Event) error) error {
 	if isJSONNull(itemsRaw) {
 		return nil
 	}
@@ -1791,7 +1976,7 @@ func (d *interactionStreamDecoder) emitSearchResult(callID string, itemsRaw json
 		}
 	}
 	data, _ := json.Marshal(map[string]any{"results": results})
-	if err := emit(Event{Kind: EventServerToolResponse, ToolResponse: &ServerToolStep{ID: callID, Type: "GOOGLE_SEARCH_WEB", Data: data}}); err != nil {
+	if err := emit(Event{Kind: EventServerToolResponse, ToolResponse: &ServerToolStep{ID: callID, Type: toolType, Data: data}}); err != nil {
 		return err
 	}
 	if len(chunks) > 0 || rendered != "" {
@@ -1820,7 +2005,6 @@ func decodeToolPayload(structRaw json.RawMessage, strRaw json.RawMessage, eviden
 	return nil
 }
 
-// interactionCodeLanguage 把代码执行语言枚举码换算为规范名称
 func interactionCodeLanguage(code int64) string {
 	switch code {
 	case 1:
@@ -1832,7 +2016,6 @@ func interactionCodeLanguage(code int64) string {
 	}
 }
 
-// interactionURLStatus 把 URL 上下文状态码换算为 Gemini API 枚举名
 func interactionURLStatus(code int64) string {
 	switch code {
 	case 1:
@@ -1902,7 +2085,9 @@ func decodeInteractionUsage(method string, raw json.RawMessage, evidence json.Ra
 	return usage, nil
 }
 
-// interactionTools 按官网 wLb 顺序编码 Interaction field 8 的工具列表：代码执行、函数声明、Google 搜索与网址读取；applyDefaults 为 true 时对未显式传 tools 的 agent 加入目录 field 82 默认开启的工具
+// interactionTools 依次编码 Interaction field 8 的代码执行、函数声明、Google 搜索与 URL 上下文工具
+// applyDefaults 为真且未显式传 tools 时补入目录 field 82 默认开启的 agent 工具
+// 依据见 docs/protocol.md「6. 函数、Google 工具、Drive 与媒体」
 func interactionTools(tools Tools, model Model, applyDefaults bool) ([]any, error) {
 	subject := "Interaction 模型"
 	if applyDefaults {
@@ -1916,13 +2101,18 @@ func interactionTools(tools Tools, model Model, applyDefaults bool) ([]any, erro
 	case tools.ComputerUse != nil:
 		return nil, fmt.Errorf("%s 不接受 %s 工具", subject, "computer_use")
 	}
-	code, search, fetch := false, tools.GoogleSearch != nil && tools.GoogleSearch.WebSearch, false
+	code := false
+	webSearch := tools.GoogleSearch != nil && tools.GoogleSearch.WebSearch
+	imageSearch := tools.GoogleSearch != nil && tools.GoogleSearch.ImageSearch
+	fetch := false
 	for _, name := range tools.Google {
 		switch name {
 		case "code_execution":
 			code = true
 		case "google_search":
-			search = true
+			webSearch = true
+		case "image_search":
+			imageSearch = true
 		case "url_context":
 			fetch = true
 		default:
@@ -1931,7 +2121,7 @@ func interactionTools(tools Tools, model Model, applyDefaults bool) ([]any, erro
 	}
 	if applyDefaults && !tools.Explicit {
 		code = code || model.Capabilities["default_capability_code_9"]
-		search = search || model.Capabilities["default_capability_code_12"]
+		webSearch = webSearch || model.Capabilities["default_capability_code_12"]
 		fetch = fetch || model.Capabilities["default_capability_code_13"]
 	}
 	var list []any
@@ -1957,8 +2147,16 @@ func interactionTools(tools Tools, model Model, applyDefaults bool) ([]any, erro
 		}
 		list = append(list, []any{declaration})
 	}
-	if search {
-		list = append(list, []any{nil, nil, nil, nil, nil, []any{}})
+	if webSearch || imageSearch {
+		// Tool field 6：仅网页搜索发空数组，启用图片搜索时在 field 1 写类型列表（1=web、2=image）
+		searchConfig := []any{}
+		switch {
+		case webSearch && imageSearch:
+			searchConfig = []any{[]int64{1, 2}}
+		case imageSearch:
+			searchConfig = []any{[]int64{2}}
+		}
+		list = append(list, []any{nil, nil, nil, nil, nil, searchConfig})
 	}
 	if fetch {
 		list = append(list, []any{nil, nil, []any{}})
@@ -1979,7 +2177,8 @@ func AgentInput(contents []Content, continued bool) []Content {
 	return slices.DeleteFunc(slices.Clone(contents), func(content Content) bool { return content.Role != RoleUser })
 }
 
-// deepResearchConfig 返回 Deep Research 的 agent 配置：field 1 思考摘要（1 auto、2 none），field 2 可视化（2 auto、1 off），field 3 协作规划，取值同官网的构造，未设置时为官网默认的 [1,2]
+// deepResearchConfig 编码 Deep Research 的 agent 配置，未设置时默认为 [1, 2]
+// field 1 思考摘要（1=auto、2=none），field 2 可视化（2=auto、1=off），field 3 协作规划（开启时为 true）
 func deepResearchConfig(config *AgentConfig) []any {
 	value := []any{int64(1), int64(2)}
 	if config == nil {
@@ -2000,7 +2199,8 @@ func deepResearchConfig(config *AgentConfig) []any {
 // environmentSourceTypes 是环境源类型在官网请求中的枚举值
 var environmentSourceTypes = map[string]int64{"gcs": 2, "inline": 3, "repository": 4}
 
-// setInteractionEnvironment 按官网运行设置写出 agent 环境：只引用已有环境时 field 24 为环境 ID，否则 field 23 为环境配置（field 1 源、field 2 出站白名单、field 3 禁止出站、field 4 已有环境 ID），未设置时为官网默认的禁止出站新环境
+// setInteractionEnvironment 按官网运行设置写入 agent 远程环境配置，未设置时默认为禁止出站的新环境
+// 仅引用已有环境时写入 field 24（idx 23），否则写入 field 23（idx 22）：field 1 源、2 出站白名单、3 禁止出站、4 已有环境 ID
 func setInteractionEnvironment(interaction []any, environment *AgentEnvironment) error {
 	if environment == nil {
 		environment = &AgentEnvironment{}
@@ -2065,37 +2265,315 @@ func trimWireNil(values []any) []any {
 	return values
 }
 
-// EncodeGetInteractionStreamRequest 编码按 interaction ID 读取后台任务增量与终态的请求
+// EncodeGetInteractionStreamRequest 编码 GetInteractionStream 请求，返回正文与 WAA proof（field 5）偏移
 func EncodeGetInteractionStreamRequest(id string, model string) ([]byte, int, error) {
-	return marshalWAAArray([]any{id, int64(1), nil, nil, nil, int64(1), wireModelName(model)}, 5)
+	return encodeGetInteractionStreamRequest(id, model, false)
 }
 
-// decodeCreateInteractionResponse 读取 CreateInteraction 返回的 interaction ID
-func decodeCreateInteractionResponse(raw []byte) (string, error) {
-	values, err := rawArray(raw, "$", raw)
+// encodeGetInteractionStreamRequest 编码 GetInteractionStream 请求，usedHostedProject 为真时在 field 8 回传 1
+func encodeGetInteractionStreamRequest(id string, model string, usedHostedProject bool) ([]byte, int, error) {
+	req := []any{id, int64(1), nil, nil, nil, int64(1), wireModelName(model)}
+	if usedHostedProject {
+		req = append(req, int64(1))
+	}
+	return marshalWAAArray(req, 5)
+}
+
+// decodeCreateInteractionResponse 读取 CreateInteraction 返回的 interaction ID（field 1）与 used_hosted_project（field 30）
+func decodeCreateInteractionResponse(raw []byte) (string, bool, error) {
+	value, err := decodeJSONValue(raw)
+	if err != nil {
+		return "", false, withMethod(err, "CreateInteraction")
+	}
+	values, err := rawArray(value, "$", raw)
 	if err != nil || len(values) == 0 {
-		return "", &ProtocolEvidenceError{Method: "CreateInteraction", Path: "$", Detail: "响应不是 interaction", Raw: cloneRaw(raw)}
+		return "", false, &ProtocolEvidenceError{Method: "CreateInteraction", Path: "$", Detail: "响应不是 interaction", Raw: cloneRaw(raw)}
 	}
 	id, err := rawString(values[0], "$[0]", raw)
 	if err != nil || strings.TrimSpace(id) == "" {
-		return "", &ProtocolEvidenceError{Method: "CreateInteraction", Path: "$[0]", Detail: "缺少 interaction ID", Raw: cloneRaw(raw)}
+		return "", false, &ProtocolEvidenceError{Method: "CreateInteraction", Path: "$[0]", Detail: "缺少 interaction ID", Raw: cloneRaw(raw)}
 	}
-	return id, nil
+	usedHostedProject := false
+	if field := rawAt(values, 29); !isJSONNull(field) {
+		usedHostedProject, err = rawBool(field, "$[29]", raw)
+		if err != nil {
+			return "", false, withMethod(err, "CreateInteraction")
+		}
+	}
+	return id, usedHostedProject, nil
 }
 
-// generateInteractionTask 经 CreateInteraction 创建后台任务，再经 GetInteractionStream 读取增量与终态，调用方中途取消时发送 CancelInteraction
+// interactionStreamBackoff 计算第 attempt 次重连（从 1 开始）的退避时长：min(base * 2^(attempt-1), cap) * jitter
+func interactionStreamBackoff(attempt int) time.Duration {
+	shift := max(attempt-1, 0)
+	base := interactionStreamRetryBase
+	for range shift {
+		if base >= interactionStreamRetryCap/2 {
+			base = interactionStreamRetryCap
+			break
+		}
+		base *= 2
+	}
+	base = min(base, interactionStreamRetryCap)
+	jitter := 1.0
+	if interactionStreamRetryJitter != nil {
+		jitter = interactionStreamRetryJitter()
+	}
+	return max(time.Duration(float64(base)*jitter), 0)
+}
+
+// interactionStreamRetries 累计同一后台任务取流的分类重连次数
+type interactionStreamRetries struct {
+	// deadlineAuth 为 RPC 码 4 与 16 的重连次数
+	deadlineAuth int
+	// forbidden 为建流阶段 403 短竞态的重连次数
+	forbidden int
+}
+
+// isInteractionStreamForbidden 判断建流阶段的 403 是否为任务刚创建尚未可见的短竞态，写明拒绝原因的确定性 accessDenial 除外
+func isInteractionStreamForbidden(err error) bool {
+	var rpcErr *RPCError
+	return errors.As(err, &rpcErr) && rpcErr.StatusCode == http.StatusForbidden && rpcErr.accessDenial() == nil
+}
+
+// shouldRetryInteractionStream 判断 GetInteractionStream 在收到任务数据前的第 attempt 次失败是否以同一 interaction ID 重连
+// 与官网前端相同重连 RPC 码 14（UNAVAILABLE）与 4（DEADLINE_EXCEEDED），码 16（UNAUTHENTICATED）只在该次取流已持续 elapsed 满 interactionStreamUnauthenticatedRetryAfter 时重连，码 4 与 16 合计受次数上限约束；
+// 建流阶段（connectPhase）非 accessDenial 的 403 按任务刚创建尚未可见的短竞态重连，单独受次数上限约束
+func shouldRetryInteractionStream(ctx context.Context, err error, attempt int, elapsed time.Duration, connectPhase bool, retries *interactionStreamRetries) bool {
+	if ctx.Err() != nil || attempt >= interactionStreamMaxRetries {
+		return false
+	}
+	if connectPhase && isInteractionStreamForbidden(err) {
+		if retries.forbidden >= interactionStreamMaxForbiddenRetries {
+			return false
+		}
+		retries.forbidden++
+		return true
+	}
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	switch {
+	case rpcErr.Code == 14:
+		return true
+	case rpcErr.Code == 4, rpcErr.Code == 16 && elapsed >= interactionStreamUnauthenticatedRetryAfter:
+		if retries.deadlineAuth >= interactionStreamMaxDeadlineAuthRetries {
+			return false
+		}
+		retries.deadlineAuth++
+		return true
+	}
+	return false
+}
+
+// encodeCancelInteractionPayload 按官网 3 字段格式编码 CancelInteraction：
+// field 1 为 "interactions/<id>"，field 2 为 used_hosted_project，field 3 为模型名
+func encodeCancelInteractionPayload(id string, model string, usedHostedProject bool) []byte {
+	var hosted any
+	if usedHostedProject {
+		hosted = int64(1)
+	}
+	var wireModel any
+	if trimmed := strings.TrimSpace(model); trimmed != "" {
+		wireModel = wireModelName(trimmed)
+	}
+	body, _ := json.Marshal(trimWireNil([]any{"interactions/" + id, hosted, wireModel}))
+	return body
+}
+
+// interactionCancelParams 捕获一次取消任务的重试参数快照，避免后台 goroutine 竞态读取包级变量
+type interactionCancelParams struct {
+	window time.Duration
+	base   time.Duration
+	cap    time.Duration
+}
+
+func currentInteractionCancelParams() interactionCancelParams {
+	return interactionCancelParams{
+		window: interactionCancelRetryWindow,
+		base:   interactionCancelRetryBase,
+		cap:    interactionCancelRetryCap,
+	}
+}
+
+// cancelInteraction 发送 CancelInteraction，RPC 码 5 的失败发生在首次发送后 params.window 内时按 base、2·base…（上限 cap）退避重试，与官网前端相同
+func (c *Client) cancelInteraction(ctx context.Context, accountID, id, model string, usedHostedProject bool, params interactionCancelParams) {
+	body := encodeCancelInteractionPayload(id, model, usedHostedProject)
+	startedAt := time.Now()
+	delay := params.base
+	for {
+		response, err := c.do(ctx, "CancelInteraction", accountID, "", body, false)
+		if err == nil {
+			err = response.Body.Close()
+		}
+		if err == nil {
+			return
+		}
+		var rpcErr *RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == 5 && time.Since(startedAt) < params.window {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				slog.Warn("Deep Research 任务取消失败", "account", accountID, "interaction", id, "model", model, "error", ctx.Err())
+				return
+			case <-timer.C:
+			}
+			delay = min(delay*2, params.cap)
+			continue
+		}
+		slog.Warn("Deep Research 任务取消失败", "account", accountID, "interaction", id, "model", model, "error", err)
+		return
+	}
+}
+
+// newInteractionCancel 返回幂等的后台任务取消回调（sync.Once 保护，最多执行一次）
+// 透传 used_hosted_project 与模型名，任务刚创建尚未可见返回 RPC 码 5 时按 cancelInteraction 的窗口重试
+func (c *Client) newInteractionCancel(accountID, id, model string, usedHostedProject bool) func() {
+	params := currentInteractionCancelParams()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			go func() {
+				cancelCtx, stop := context.WithTimeout(context.Background(), interactionCancelTimeout)
+				defer stop()
+				c.cancelInteraction(cancelCtx, accountID, id, model, usedHostedProject, params)
+			}()
+		})
+	}
+}
+
+// runInteractionTaskStream 按官网退避策略连接并消费同一后台任务的 GetInteractionStream
+// 覆盖建连与流内首包前的瞬态错误，每次重连复用同一 interaction ID 并重签 WAA proof，避免重复创建后台任务
+func (c *Client) runInteractionTaskStream(
+	ctx context.Context,
+	request GenerateRequest,
+	entry modelEntry,
+	route InteractionRouting,
+	accountID string,
+	id string,
+	usedHostedProject bool,
+	apiKey string,
+	restoring bool,
+) (<-chan Event, error) {
+	cancel := c.newInteractionCancel(accountID, id, request.Model, usedHostedProject)
+	streamBody, streamProofAt, err := encodeGetInteractionStreamRequest(id, request.Model, usedHostedProject)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+
+	var retries interactionStreamRetries
+	var lastErr error
+	for attempt := 0; attempt <= interactionStreamMaxRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			cancel()
+			return nil, err
+		}
+		if attempt > 0 {
+			timer := time.NewTimer(interactionStreamBackoff(attempt))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				cancel()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			cancel()
+			return nil, err
+		}
+
+		stream := newRPCRequest("GetInteractionStream", request.AccountID, request.ID, bytes.Clone(streamBody), true)
+		stream.ProofAt = streamProofAt
+		c.applyBenefitTier(stream.Method, request.AccountID, stream.Header)
+		// GetInteractionStream 的 WAA 绑定输入是 interaction ID，清零 continuationProof 确保每次重签
+		streamRequest := request
+		streamRequest.continuationProof = ""
+		streamRequest.Contents = []Content{{Role: RoleUser, Parts: []Part{{Text: id}}}}
+
+		startedAt := time.Now()
+		response, sendErr := c.protected.DoProtected(ctx, streamRequest, stream)
+		if sendErr != nil {
+			lastErr = fmt.Errorf("发送 AI Studio GetInteractionStream: %w", sendErr)
+			if !shouldRetryInteractionStream(ctx, sendErr, attempt, time.Since(startedAt), true, &retries) {
+				cancel()
+				return nil, lastErr
+			}
+			continue
+		}
+		response, valErr := validateRPCResponse("GetInteractionStream", response)
+		if valErr != nil {
+			lastErr = valErr
+			if !shouldRetryInteractionStream(ctx, valErr, attempt, time.Since(startedAt), true, &retries) {
+				cancel()
+				return nil, lastErr
+			}
+			continue
+		}
+
+		// 双状态取消锁：interactionEvents 向调用方交付首个事件、本循环接管本次尝试（accepted=true）后才允许其内部触发 cancel
+		// 交付首个事件前失败先交回本循环决定同任务重连还是最终 cancel，避免重试途中误取消仍在执行的云端任务
+		var mu sync.Mutex
+		accepted := false
+		cancelPending := false
+		attemptTask := &interactionTask{
+			id:      id,
+			account: accountID,
+			agent:   route.IsAgent(),
+			cancel: func() {
+				mu.Lock()
+				if accepted {
+					mu.Unlock()
+					cancel()
+					return
+				}
+				cancelPending = true
+				mu.Unlock()
+			},
+		}
+		events, streamErr := c.interactionEvents(ctx, request, entry, "GetInteractionStream", response, attemptTask, apiKey, restoring)
+		if streamErr == nil {
+			mu.Lock()
+			accepted = true
+			needCancel := cancelPending
+			mu.Unlock()
+			if needCancel {
+				cancel()
+			}
+			return events, nil
+		}
+		if unwrapped, terminal := unwrapInteractionTerminalError(streamErr); terminal {
+			return nil, unwrapped
+		}
+		lastErr = streamErr
+		if !shouldRetryInteractionStream(ctx, streamErr, attempt, time.Since(startedAt), false, &retries) {
+			cancel()
+			return nil, lastErr
+		}
+	}
+	cancel()
+	return nil, lastErr
+}
+
+// generateInteractionTask 经 CreateInteraction 创建后台任务，再经 GetInteractionStream 读取增量与终态
+// 调用方终态前取消或建流失败时，在后台发送 CancelInteraction；依据见 docs/protocol.md「6. 函数、Google 工具、Drive 与媒体」
 func (c *Client) generateInteractionTask(ctx context.Context, request GenerateRequest, entry modelEntry, route InteractionRouting, apiKey string, restoring bool) (<-chan Event, error) {
 	reason := ""
 	if request.Unary {
 		reason = "该模型使用 CreateInteraction 后台任务，收集完成后返回"
 	}
 	reportUpstreamMode(ctx, "GetInteractionStream", "stream", 0, reason)
-	body, proofAt, binding, err := encodeInteractionRequest(request, entry.model, entry.defaults, route)
+	body, proofAt, bodyParts, proofPart, binding, err := encodeInteractionRequestParts(request, entry.model, entry.defaults, route)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
 	rpc := newRPCRequest("CreateInteraction", request.AccountID, request.ID, body, false)
 	rpc.ProofAt = proofAt
+	rpc.BodyParts = bodyParts
+	rpc.ProofPart = proofPart
 	c.applyBenefitTier(rpc.Method, request.AccountID, rpc.Header)
 	bindingRequest := request
 	bindingRequest.Contents = binding
@@ -2113,7 +2591,7 @@ func (c *Client) generateInteractionTask(ctx context.Context, request GenerateRe
 		_ = response.Body.Close()
 		return nil, fmt.Errorf("读取 AI Studio CreateInteraction: %w", err)
 	}
-	id, err := decodeCreateInteractionResponse(created)
+	id, usedHostedProject, err := decodeCreateInteractionResponse(created)
 	if err != nil {
 		response.finish(err)
 		_ = response.Body.Close()
@@ -2126,42 +2604,7 @@ func (c *Client) generateInteractionTask(ctx context.Context, request GenerateRe
 	if lease, ok := AccountLeaseFromContext(ctx); ok {
 		accountID = lease.Account().ID
 	}
-	// cancel 在后台以该账户发送 CancelInteraction，调用方仍持有的账户租约释放后才取得请求槽位
-	cancel := func() {
-		go func() {
-			body, _ := json.Marshal([]any{"interactions/" + id})
-			cancelCtx, stop := context.WithTimeout(context.Background(), interactionCancelTimeout)
-			defer stop()
-			response, err := c.do(cancelCtx, "CancelInteraction", accountID, "", body, false)
-			if err == nil {
-				err = response.Body.Close()
-			}
-			if err != nil {
-				slog.Warn("Deep Research 任务取消失败", "account", accountID, "interaction", id, "error", err)
-			}
-		}()
-	}
-	streamBody, streamProofAt, err := EncodeGetInteractionStreamRequest(id, request.Model)
-	if err != nil {
-		return nil, err
-	}
-	stream := newRPCRequest("GetInteractionStream", request.AccountID, request.ID, streamBody, true)
-	stream.ProofAt = streamProofAt
-	c.applyBenefitTier(stream.Method, request.AccountID, stream.Header)
-	// GetInteractionStream 的 WAA 绑定输入是 interaction ID
-	streamRequest := request
-	streamRequest.Contents = []Content{{Role: RoleUser, Parts: []Part{{Text: id}}}}
-	response, err = c.protected.DoProtected(ctx, streamRequest, stream)
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("发送 AI Studio GetInteractionStream: %w", err)
-	}
-	response, err = validateRPCResponse("GetInteractionStream", response)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	return c.interactionEvents(ctx, request, entry, "GetInteractionStream", response, &interactionTask{id: id, account: accountID, agent: route.IsAgent(), cancel: cancel}, apiKey, restoring)
+	return c.runInteractionTaskStream(ctx, request, entry, route, accountID, id, usedHostedProject, apiKey, restoring)
 }
 
 // decodeInteractionCitations 解码 content field 10 的引用：每项为正文中引用标记的起止字符位置与来源网址
@@ -2200,31 +2643,48 @@ func decodeInteractionCitations(method string, value json.RawMessage, raw json.R
 	return nil
 }
 
-// decodeInteractionMedia 解码媒体 content：MIME 枚举与 Base64 数据，枚举缺省或不在表中时按官网取该类媒体的默认 MIME
+// decodeInteractionMedia 解码媒体 content delta
+// 优先读取 field 5 的 MIME 字符串（如 image/svg+xml），缺省时按 field 1 枚举与该类默认 MIME 回退
 func decodeInteractionMedia(method string, value json.RawMessage, index int, raw json.RawMessage) (*Blob, error) {
 	path := fmt.Sprintf("$delta[1][%d]", index)
-	media, err := rawArray(value, path, raw)
+	var fields [8]json.RawMessage
+	media, err := splitArray(value, path, raw, fields[:0])
 	if err != nil || len(media) < 2 {
 		return nil, &ProtocolEvidenceError{Method: method, Path: path, Detail: "媒体 delta 无效", Raw: cloneRaw(raw)}
 	}
-	var code int64
-	if !isJSONNull(media[0]) {
-		if code, err = rawInt64(media[0], path+"[0]", raw); err != nil {
-			return nil, withMethod(err, method)
+	mimeType, _ := optionalStringField(media, 4, path, raw)
+	if mimeType == "" {
+		var code int64
+		if !isJSONNull(media[0]) {
+			if code, err = rawInt64(media[0], path+"[0]", raw); err != nil {
+				return nil, withMethod(err, method)
+			}
+		}
+		kind := interactionMediaMIME[index]
+		var ok bool
+		if mimeType, ok = kind.codes[code]; !ok {
+			mimeType = kind.unlisted
 		}
 	}
-	kind := interactionMediaMIME[index]
-	mimeType, ok := kind.codes[code]
-	if !ok {
-		mimeType = kind.unlisted
+	b64Raw := bytes.TrimSpace(media[1])
+	var src []byte
+	if len(b64Raw) >= 2 && b64Raw[0] == '"' && b64Raw[len(b64Raw)-1] == '"' {
+		inner := b64Raw[1 : len(b64Raw)-1]
+		if base64simd.ScanJSONSafeASCIIBytes(inner) == len(inner) {
+			src = inner
+		}
 	}
-	encoded, err := rawString(media[1], path+"[1]", raw)
-	if err != nil {
-		return nil, withMethod(err, method)
+	if src == nil {
+		encoded, err := rawString(media[1], path+"[1]", raw)
+		if err != nil {
+			return nil, withMethod(err, method)
+		}
+		src = []byte(encoded)
 	}
-	data, err := base64.StdEncoding.DecodeString(encoded)
+	dst := make([]byte, base64simd.DecodedLen(len(src)))
+	n, err := base64simd.Decode(dst, src)
 	if err != nil {
 		return nil, &ProtocolEvidenceError{Method: method, Path: path + "[1]", Detail: "媒体数据不是 Base64", Raw: cloneRaw(raw)}
 	}
-	return &Blob{MIME: mimeType, Data: data}, nil
+	return &Blob{MIME: mimeType, Data: dst[:n]}, nil
 }

@@ -21,12 +21,11 @@ const { t, errorText } = useI18n()
 // status 为生成服务状态，null 表示管理接口不可达
 const status = ref<ServiceStatus | null>(null)
 const logs = shallowRef<AdminLog[]>([])
-const accounts = ref<Account[]>([])
+const accounts = shallowRef<Account[]>([])
 // accountTasks 是服务端运行中与已结束、尚未关闭的添加或重新登录账户任务
 const accountTasks = ref<AccountTask[]>([])
-// catalogModels 是管理目录中的全部模型
-const catalogModels = ref<Model[]>([])
-const cooldowns = ref<Cooldown[]>([])
+const catalogModels = shallowRef<Model[]>([])
+const cooldowns = shallowRef<Cooldown[]>([])
 // requests 是页面打开以来的请求，最近开始的在前，每次变化替换整个数组
 const requests = shallowRef<RequestSummary[]>([])
 const config = ref<ServiceConfig | null>(null)
@@ -44,14 +43,12 @@ const launchCancellationRequested = ref(false)
 const notice = reactive({ id: 0, message: '', tone: 'success' as 'success' | 'info' | 'error' })
 // floatBottomOffset 是底部固定栏占用的高度，单位 px，右下浮层栈从其上方开始排列
 const floatBottomOffset = ref(0)
-// settingsUnsaved 表示服务配置页存在尚未保存的修改
 const settingsUnsaved = ref(false)
 // pendingLeave 是设置未保存时等待用户确认的离开或退出动作，非空时显示站内确认框
 const pendingLeave = shallowRef<(() => void) | null>(null)
 // discardSettingsAction 由设置页登记，确认放弃修改时还原表单
 let discardSettingsAction: (() => void) | null = null
 
-// registerSettingsDiscard 登记或注销设置页放弃未保存修改的回调
 function registerSettingsDiscard(action: (() => void) | null): void {
   discardSettingsAction = action
 }
@@ -65,7 +62,6 @@ function requestUnsavedLeave(action: () => void): void {
   pendingLeave.value = action
 }
 
-// confirmUnsavedLeave 放弃未保存设置并执行待确认的离开或退出动作
 function confirmUnsavedLeave(): void {
   const action = pendingLeave.value
   pendingLeave.value = null
@@ -74,7 +70,6 @@ function confirmUnsavedLeave(): void {
   action?.()
 }
 
-// cancelUnsavedLeave 关闭未保存确认框并留在当前页面
 function cancelUnsavedLeave(): void {
   pendingLeave.value = null
 }
@@ -101,7 +96,6 @@ const visibleAccounts = computed(() =>
   ),
 )
 
-// stopSteps 是生成服务的停止步骤
 const stopSteps = new Set<ServiceStatus['transition']>([
   'cancel_requests',
   'wait_catalog_stop',
@@ -216,15 +210,12 @@ async function loadConfig(): Promise<void> {
   }
 }
 
-// loadAccountData 刷新账户、模型目录与服务状态
 async function loadAccountData(): Promise<void> {
   await Promise.all([loadAccounts(), loadModels(), loadStatus()])
 }
 
-// requestRefreshCount 跟踪进行中的请求与冷却刷新次数
 let requestRefreshCount = 0
 
-// loadRequestData 刷新请求列表与冷却
 async function loadRequestData(): Promise<void> {
   requestRefreshCount++
   refreshingRequests.value = true
@@ -241,7 +232,6 @@ function deleteAccounts(accounts: Account[]): void {
   pendingDelete.value = { id: ++deleteSequence, accounts }
 }
 
-// undoDelete 撤销尚未提交的账户删除
 function undoDelete(): void {
   if (pendingDelete.value === null) return
   pendingDelete.value = null
@@ -250,7 +240,8 @@ function undoDelete(): void {
 // committingDelete 跟踪已发出、尚未完成的账户删除请求，新的添加或导入入口先等它结束
 let committingDelete: Promise<void> | null = null
 
-// commitDelete 立即提交等待中的账户删除并等待进行中的删除结束，页面关闭时使用 keepalive 请求；给出 id 时只在仍为该批删除时提交
+// commitDelete 立即提交等待中的账户删除并等待进行中的删除结束
+// 页面关闭时以 keepalive 发出；给出 id 时只在仍为该批删除时提交
 async function commitDelete(keepalive = false, id?: number): Promise<void> {
   const pending = pendingDelete.value
   if (pending !== null && (id === undefined || pending.id === id)) {
@@ -278,7 +269,6 @@ async function commitDelete(keepalive = false, id?: number): Promise<void> {
   if (committingDelete !== null) await committingDelete
 }
 
-// flushDelete 在页面隐藏时提交等待中的删除
 function flushDelete(): void {
   void commitDelete(true)
 }
@@ -362,11 +352,11 @@ function resetLogs(): void {
 function flushRequests(): void {
   requestFlushTimer = undefined
   if (pendingRequests.length === 0 && !replacingRequests) return
-  let next = replacingRequests ? [] : requests.value
+  const base = replacingRequests ? [] : requests.value
   replacingRequests = false
-  for (const incoming of pendingRequests) next = upsertRequest(next, incoming)
+  const batch = pendingRequests
   pendingRequests = []
-  requests.value = next
+  requests.value = mergeRequests(base, batch)
 }
 
 function resetRequests(): void {
@@ -389,26 +379,48 @@ async function clearLogs(): Promise<void> {
 // requestHistoryLimit 是请求列表保留的请求数，超出时去掉最早结束的请求
 const requestHistoryLimit = 512
 
-// upsertRequest 返回替换同一请求或在开头加入新请求后的列表
-function upsertRequest(items: RequestSummary[], incoming: RequestSummary): RequestSummary[] {
-  const index = items.findIndex((item) => item.id === incoming.id)
-  if (index !== -1) {
-    const next = items.slice()
-    next[index] = incoming
-    return next
+// mergeRequests 单次合批更新已有请求或在开头插入新请求，并裁剪超出上限的最早结束请求
+function mergeRequests(items: RequestSummary[], batch: RequestSummary[]): RequestSummary[] {
+  if (batch.length === 0) return items
+  const next = items.slice()
+  const existingIndex = new Map<string, number>()
+  for (let i = 0; i < next.length; i++) existingIndex.set(next[i]!.id, i)
+  const inserted: RequestSummary[] = []
+  const insertedIndex = new Map<string, number>()
+  for (const incoming of batch) {
+    const idx = existingIndex.get(incoming.id)
+    if (idx !== undefined) {
+      next[idx] = incoming
+      continue
+    }
+    const insIdx = insertedIndex.get(incoming.id)
+    if (insIdx !== undefined) {
+      inserted[insIdx] = incoming
+      continue
+    }
+    insertedIndex.set(incoming.id, inserted.length)
+    inserted.push(incoming)
   }
-  const next = [incoming, ...items]
-  for (let oldest = next.length - 1; next.length > requestHistoryLimit && oldest >= 0; oldest--) {
-    if (next[oldest]!.state !== 'queued' && next[oldest]!.state !== 'running')
-      next.splice(oldest, 1)
+  const merged = inserted.length > 0 ? [...inserted.reverse(), ...next] : next
+  if (merged.length <= requestHistoryLimit) return merged
+  let excess = merged.length - requestHistoryLimit
+  const drop = new Set<number>()
+  for (let oldest = merged.length - 1; excess > 0 && oldest >= 0; oldest--) {
+    const state = merged[oldest]!.state
+    if (state !== 'queued' && state !== 'running') {
+      drop.add(oldest)
+      excess--
+    }
   }
-  return next
+  return drop.size > 0 ? merged.filter((_, i) => !drop.has(i)) : merged
 }
 
-// updateAccount 用接口返回的账户替换列表中的同一账户
 function updateAccount(account: Account): void {
   const index = accounts.value.findIndex((item) => item.id === account.id)
-  if (index !== -1) accounts.value[index] = account
+  if (index === -1) return
+  const next = accounts.value.slice()
+  next[index] = account
+  accounts.value = next
 }
 
 // restartTimeout 是在线更新后等新版本接管的毫秒数，超过后提示新版本没有启动
@@ -416,7 +428,8 @@ const restartTimeout = 60_000
 // restartStalled 表示在线更新后超过 restartTimeout 仍没有新版本接管
 const restartStalled = ref(false)
 
-// waitForRestart 在线更新后每秒查一次新进程是否接管，接管后刷新页面：状态接口返回其他版本或要求重新登录都表示旧进程已退出；超过 restartTimeout 时置 restartStalled 并继续等待
+// waitForRestart 在线更新后每秒探测新进程是否接管，状态返回其他版本或要求重新登录即刷新页面
+// 超过 restartTimeout 后置 restartStalled 并继续等待
 function waitForRestart(previous = status.value?.version, startedAt = Date.now()): void {
   eventConnection?.close()
   window.setTimeout(async () => {
@@ -433,7 +446,6 @@ function waitForRestart(previous = status.value?.version, startedAt = Date.now()
   }, 1000)
 }
 
-// markConnected 清除断线防抖计时并恢复已连接状态
 function markConnected(): void {
   if (disconnectTimer !== undefined) {
     window.clearTimeout(disconnectTimer)
@@ -558,7 +570,6 @@ function stopConsole(): void {
   flushDelete()
 }
 
-// useConsole 返回管理端共享的服务数据与操作
 export function useConsole() {
   return {
     status,

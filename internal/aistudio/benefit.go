@@ -1,6 +1,7 @@
 package aistudio
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -8,7 +9,7 @@ import (
 	"strings"
 )
 
-// BenefitTier 表示 AI Studio 返回的账户权益等级
+// BenefitTier 表示 docs/protocol.md「账户权益」定义的 AI Studio 账户权益等级
 type BenefitTier int64
 
 const (
@@ -22,6 +23,7 @@ const (
 	BenefitTierPlus BenefitTier = 3
 )
 
+// tieredRPCMethods 是按 docs/protocol.md「账户权益」需要注入 X-AIStudio-G1-Tier 的 MakerSuite RPC
 var tieredRPCMethods = map[string]struct{}{
 	"GenerateContent":          {},
 	"CountTokens":              {},
@@ -71,14 +73,13 @@ func (tier BenefitTier) RequestHeaderValue() string {
 	return tier.HeaderValue()
 }
 
-// setBenefitTier 记录账户的权益等级
 func (c *Client) setBenefitTier(accountID string, tier BenefitTier) {
 	c.tierMu.Lock()
 	c.tiers[accountID] = tier
 	c.tierMu.Unlock()
 }
 
-// DecodeBenefitTier 解码 GetAiStudioBenefitTier 响应正文为账户权益等级
+// DecodeBenefitTier 解码 GetAiStudioBenefitTier 响应（[]、[null]、[0] 均为 Free，超出 0..3 返回协议错误）
 func DecodeBenefitTier(raw []byte) (BenefitTier, error) {
 	return decodeBenefitTier(raw)
 }
@@ -109,6 +110,56 @@ func decodeBenefitTier(raw []byte) (BenefitTier, error) {
 		}
 	}
 	return tier, nil
+}
+
+// trialBenefit 判断 GetAiStudioBenefitTier 响应 field 3 为否，权益为 Pro 或 Ultra 时即试用订阅；响应没有该字段时为付费订阅
+func trialBenefit(raw []byte) bool {
+	var root []json.RawMessage
+	if json.Unmarshal(raw, &root) != nil || len(root) < 3 {
+		return false
+	}
+	var paid any
+	if json.Unmarshal(root[2], &paid) != nil {
+		return false
+	}
+	return paid == false || paid == float64(0)
+}
+
+// withTrialAccess 为试用订阅账户从 ListModels 中只对付费订阅开放的模型（field 96 为真）的 field 83 去掉订阅访问方式 3 与 4，无改动时返回 nil
+// 依据见 docs/protocol.md「账户权益」
+func withTrialAccess(listModels []byte) []byte {
+	var root, rows []json.RawMessage
+	if json.Unmarshal(listModels, &root) != nil || len(root) == 0 || json.Unmarshal(root[0], &rows) != nil {
+		return nil
+	}
+	changed := false
+	for index, raw := range rows {
+		var row []json.RawMessage
+		if json.Unmarshal(raw, &row) != nil || len(row) <= 95 {
+			continue
+		}
+		var paidOnly any
+		if json.Unmarshal(row[95], &paidOnly) != nil || paidOnly != true && paidOnly != float64(1) {
+			continue
+		}
+		var modes []int64
+		if json.Unmarshal(row[82], &modes) != nil {
+			continue
+		}
+		kept := slices.DeleteFunc(slices.Clone(modes), func(mode int64) bool { return mode == 3 || mode == 4 })
+		if len(kept) == len(modes) {
+			continue
+		}
+		row[82], _ = json.Marshal(kept)
+		rows[index], _ = json.Marshal(row)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	root[0], _ = json.Marshal(rows)
+	result, _ := json.Marshal(root)
+	return result
 }
 
 func (c *Client) applyBenefitTier(method string, accountID string, header http.Header) {
@@ -193,6 +244,7 @@ func modelUnavailableReason(model Model) string {
 	return ""
 }
 
+// modelAllowedByTier 按 docs/protocol.md「账户权益」校验账户权益是否满足模型 AccessModes（3=Pro/Ultra，4=Ultra）
 func modelAllowedByTier(model Model, tier BenefitTier) bool {
 	if len(model.AccessModes) == 0 {
 		return true

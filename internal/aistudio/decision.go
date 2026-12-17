@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -128,16 +129,28 @@ func (c *Client) CreateDecision(ctx context.Context, request DecisionRequest) (D
 
 // DoProtectedDecision 写入 CreateDecision fresh proof 后经账户的 WAA 运行时发送，binding 为输入各块以空格连接，页面输入框为空
 func (t *WorkerProtectedTransport) DoProtectedDecision(ctx context.Context, request DecisionRequest, rpc RPCRequest) (*RPCResponse, error) {
-	prompt, err := bindingPrompt(GenerateRequest{Contents: []Content{{Role: RoleUser, Parts: request.Input}}})
+	digest, err := decisionBinding(request.Input)
 	if err != nil {
 		return nil, err
 	}
-	return t.doPrepared(ctx, prompt, "", "", AccountSelection{
+	return t.doPreparedDigest(ctx, "", digest, "", "", AccountSelection{
 		ModelID: request.Model, Method: "createDecision", AccountID: request.AccountID,
 	}, rpc)
 }
 
-// EncodeCreateDecisionRequest 编码官网 CreateDecision 数组协议：模型、输入 Content 列表、问题 map 与 field 5 的 proof 位，返回正文与 proof 位在正文中的起始字节
+// decisionBinding 返回 CreateDecision 的 binding 摘要：输入各块的文本、Base64 数据或 URI（含 YouTube 链接）以空格连接
+func decisionBinding(input []Part) (string, error) {
+	parts := slices.Clone(input)
+	for index, part := range parts {
+		if part.ExternalMedia != nil {
+			parts[index] = Part{File: &FileRef{ID: part.ExternalMedia.URL}}
+		}
+	}
+	return bindingDigest([]Content{{Role: RoleUser, Parts: parts}})
+}
+
+// EncodeCreateDecisionRequest 按 docs/protocol.md「Decision」编码 CreateDecision 数组请求
+// 槽位：field 1 模型、field 2 输入列表、field 3 问题 map、field 5 proof，返回正文与 proof 起始字节偏移
 func EncodeCreateDecisionRequest(request DecisionRequest) ([]byte, int, error) {
 	if len(request.Input) == 0 {
 		return nil, 0, fmt.Errorf("input 不能为空")
@@ -183,17 +196,21 @@ func EncodeCreateDecisionRequest(request DecisionRequest) ([]byte, int, error) {
 
 // decisionContent 编码一个输入块：field 1 文本，field 2 至 5 依次为图片、音频、文档与视频的 MIME 枚举、Base64 数据或 URI 与分辨率
 func decisionContent(part Part) ([]any, error) {
-	if part.ExternalMedia != nil {
-		return nil, fmt.Errorf("Decisions API 不接受 YouTube 链接")
-	}
-	if part.InlineData == nil && part.File == nil {
-		return []any{[]any{part.Text}}, nil
-	}
 	mime, data, uri := "", "", ""
-	if part.InlineData != nil {
-		mime, data = part.InlineData.MIME, base64.StdEncoding.EncodeToString(part.InlineData.Data)
-	} else {
+	switch {
+	case part.ExternalMedia != nil:
+		// YouTube 链接写入视频 field 的 URI
+		mime, uri = interactionMediaMIME[4].unlisted, part.ExternalMedia.URL
+	case part.InlineData != nil:
+		if raw := part.InlineData.RawBase64(); raw != nil {
+			mime, data = part.InlineData.MIME, string(raw)
+		} else {
+			mime, data = part.InlineData.MIME, base64.StdEncoding.EncodeToString(part.InlineData.Bytes())
+		}
+	case part.File != nil:
 		mime, uri = part.File.MIME, part.File.ID
+	default:
+		return []any{[]any{part.Text}}, nil
 	}
 	field, code, ok := interactionMediaCode(mime)
 	if !ok {
@@ -213,8 +230,12 @@ func decisionContent(part Part) ([]any, error) {
 }
 
 // interactionMediaCode 返回 MIME 所属媒体在 Content 中的数组下标与 MIME 枚举
+// 枚举表没有 audio/webm，以 Opus 枚举发送，上游按内容识别 WebM 封装
 func interactionMediaCode(mime string) (int, int64, bool) {
 	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(mime)), ";")
+	if base == "audio/webm" {
+		base = "audio/opus"
+	}
 	for field, table := range interactionMediaMIME {
 		for code, value := range table.codes {
 			if value == base {
@@ -225,7 +246,8 @@ func interactionMediaCode(mime string) (int, int64, bool) {
 	return 0, 0, false
 }
 
-// DecodeCreateDecisionResponse 解码 CreateDecision 响应：field 1 为问题键与回答，field 2 为用量（输入 token、各模态 token 与 field 10 的总 token），输入被拦截时 field 3 为拦截原因与说明，返回 PromptFeedbackError
+// DecodeCreateDecisionResponse 按 docs/protocol.md「Decision」解码 CreateDecision 响应
+// field 1 问题与回答，field 2 用量（field 1 输入、field 2 各模态、field 10 总量），被拦截时 field 3 返回 PromptFeedbackError
 func DecodeCreateDecisionResponse(body io.Reader) (DecisionResult, error) {
 	raw, err := io.ReadAll(body)
 	if err != nil {
@@ -278,7 +300,9 @@ func DecodeCreateDecisionResponse(body io.Reader) (DecisionResult, error) {
 	return result, nil
 }
 
-// decodeDecisionAnswer 解码一个回答：field 1 为置信度；field 4 为 noul，第 2 项为 P(true)；field 5 为 choice，第 1、2 项为选项与各选项概率；field 6 为 score，第 1、4、5 项为期望等级、各等级概率与各等级说明
+// decodeDecisionAnswer 解码单个问题回答：
+//   - field 1：置信度；field 4：noul（[1]=P(true)）
+//   - field 5：choice（[0]=选项，[1]=各选项概率）；field 6：score（[0]=期望等级，[3]=等级概率，[4]=等级说明）
 func decodeDecisionAnswer(key string, fields []json.RawMessage) (DecisionAnswer, error) {
 	answer := DecisionAnswer{Key: key}
 	if len(fields) == 0 || json.Unmarshal(fields[0], &answer.Confidence) != nil {
